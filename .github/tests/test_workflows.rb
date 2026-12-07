@@ -136,6 +136,64 @@ class WorkflowContractTest < Minitest::Test
     end
   end
 
+  def test_linux_flutter_features_match_build_py_package_contract
+    %w[build-rustdesk-linux build-rustdesk-linux-drm].each do |name|
+      step = run_on_arch_steps(@build_jobs.fetch(name)).find do |candidate|
+        candidate.dig('with', 'run').to_s.include?('cargo build --locked --lib')
+      end
+      refute_nil step, "#{name} must prebuild Cargo before packaging"
+
+      script = step.dig('with', 'run').to_s
+      feature_args = '--flutter --hwcodec --unix-file-copy-paste'
+      feature_query = script.lines.map(&:strip).find do |line|
+        line.start_with?('FEATURES=$(python3 ./build.py ')
+      end
+      assert_equal "FEATURES=$(python3 ./build.py #{feature_args} --print-features)", feature_query,
+                   "#{name} must use the exact build.py feature query options"
+      assert_includes script, 'cargo build --locked --lib',
+                      "#{name} must build the prebuilt library"
+      assert_match(/cargo build --locked --lib(?: \$JOBS)? --features "\$FEATURES" --release/, script,
+                   "#{name} Cargo build must use the queried features")
+      package_command = script.lines.map(&:strip).find do |line|
+        line.start_with?('python3 ./build.py ') && line.include?('--skip-cargo')
+      end
+      assert_equal "python3 ./build.py #{feature_args} --skip-cargo", package_command,
+                   "#{name} must use the exact same build.py options for packaging"
+      assert_match(/for want in drm drm-wake;/, script,
+                   "#{name} must reject a feature set that omits DRM support")
+      refute_match(/python3 \.\/build\.py[^\n]*\s--drm(?:\s|$)/, script,
+                   "#{name} must not pass the removed --drm option to build.py")
+      refute_match(/python3 \.\/build\.py --help/, script,
+                   "#{name} must target the 1.5.4+ CLI without legacy-version probing")
+    end
+  end
+
+  def test_linux_jobs_prebuild_and_mount_pinned_libdrmtap
+    %w[build-rustdesk-linux build-rustdesk-linux-drm].each do |name|
+      job = @build_jobs.fetch(name)
+      build_step = steps(job).find { |step| step['name'] == 'Build libdrmtap' }
+      refute_nil build_step, "#{name} must build libdrmtap on the host runner"
+      %w[meson ninja-build pkg-config libdrm-dev libegl1-mesa-dev libgles2-mesa-dev].each do |dependency|
+        assert_includes build_step.fetch('run'), dependency,
+                        "#{name} Build libdrmtap must install #{dependency}"
+      end
+      assert_includes build_step.fetch('run'), 'b.build_libdrmtap_so()',
+                      "#{name} Build libdrmtap must use the source-pinned build helper"
+
+      arch_steps = run_on_arch_steps(job)
+      refute_empty arch_steps, "#{name} must have a run-on-arch build step"
+      arch_steps.each do |step|
+        docker_args = step.dig('with', 'dockerRunArgs').to_s
+        container_script = [docker_args, step.dig('with', 'run').to_s].join("\n")
+        assert_includes docker_args, '--volume "${PWD}:/workspace"',
+                        "#{name} must mount the runner workspace in its container"
+        assert_match(/(?:--env "DRMTAP_PREBUILT_DIR=\/workspace\/third_party\/libdrmtap\/build-pkg"|export DRMTAP_PREBUILT_DIR=\/workspace\/third_party\/libdrmtap\/build-pkg)/,
+                     container_script,
+                     "#{name} must pass DRMTAP_PREBUILT_DIR to the container")
+      end
+    end
+  end
+
   def test_drm_build_is_disabled_when_the_source_does_not_support_drm
     condition = @build_jobs.fetch('build-rustdesk-linux-drm').fetch('if').to_s
     assert_match(/needs\.inspect-source\.outputs\.supports-drm\s*==\s*'true'/, condition)

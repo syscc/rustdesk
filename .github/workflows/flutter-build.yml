@@ -1857,6 +1857,21 @@ jobs:
           name: bridge-artifact
           path: ./
 
+      - name: Build libdrmtap
+        if: matrix.job.arch == 'x86_64' || env.UPLOAD_ARTIFACT == 'true'
+        run: |
+          sudo apt-get install -y meson ninja-build pkg-config \
+            libdrm-dev libegl1-mesa-dev libgles2-mesa-dev
+          python3 - <<'PY'
+          import importlib.util, sys
+          spec = importlib.util.spec_from_file_location("b", "build.py")
+          b = importlib.util.module_from_spec(spec)
+          sys.argv = ["build.py"]
+          spec.loader.exec_module(b)
+          print(f"::notice::built {b.build_libdrmtap_so()}")
+          PY
+        shell: bash
+
       - uses: rustdesk-org/run-on-arch-action@d3fcfbb632b84cf7f6bc772bfaaa2c2f4f8789a8 # no release tag; commit 2026-05-26
         name: Build rustdesk
         id: vcpkg
@@ -1873,6 +1888,7 @@ jobs:
             --volume "/opt/artifacts:/opt/artifacts"
             --volume "${SYSCC_BUILD_ASSETS}:/syscc-build-assets:ro"
             --env "SYSCC_BUILD_ASSETS=/syscc-build-assets"
+            --env "DRMTAP_PREBUILT_DIR=/workspace/third_party/libdrmtap/build-pkg"
           shell: /bin/bash
           install: |
             apt-get update -y
@@ -1942,7 +1958,15 @@ jobs:
               export JOBS=""
             fi
             echo $JOBS
-            cargo build --locked --lib $JOBS --features hwcodec,flutter,unix-file-copy-paste --release
+            # Use the selected source's features so the Cargo build matches --skip-cargo packaging.
+            FEATURES=$(python3 ./build.py --flutter --hwcodec --unix-file-copy-paste --print-features)
+            for want in drm drm-wake; do
+              case ",$FEATURES," in
+                *",$want,"*) ;;
+                *) echo "::error::build.py returned no '$want' feature: $FEATURES"; exit 1 ;;
+              esac
+            done
+            cargo build --locked --lib $JOBS --features "$FEATURES" --release
             rm -rf target/release/deps target/release/build
             rm -rf ~/.cargo
 
@@ -1999,7 +2023,7 @@ jobs:
             pushd /workspace
             export CARGO_INCREMENTAL=0
             export DEB_ARCH=${{ matrix.job.deb_arch }}
-            python3 ./build.py --flutter --skip-cargo
+            python3 ./build.py --flutter --hwcodec --unix-file-copy-paste --skip-cargo
             for name in rustdesk*??.deb; do
               mv "$name" "${name%%.deb}-${{ matrix.job.arch }}.deb"
             done
@@ -2279,9 +2303,10 @@ jobs:
             export VCPKG_ROOT=/opt/artifacts/vcpkg
             # use the .so built on the runner; build.py checks it is the pinned checkout
             export DRMTAP_PREBUILT_DIR=/workspace/third_party/libdrmtap/build-pkg
-            # ask build.py for the features so this line and the packaging line cannot drift
-            FEATURES=$(python3 ./build.py --flutter --drm --hwcodec --unix-file-copy-paste --print-features)
-            # an empty or error-shaped value would silently build a stock binary
+            # build.py 1.5.4+ enables DRM by default for Linux Flutter packages.
+            # Query it so Cargo and --skip-cargo use the same feature contract.
+            FEATURES=$(python3 ./build.py --flutter --hwcodec --unix-file-copy-paste --print-features)
+            # An empty or error-shaped value would silently build a stock binary.
             for want in drm drm-wake; do
               case ",$FEATURES," in
                 *",$want,"*) ;;
@@ -2311,7 +2336,7 @@ jobs:
             pushd /workspace
             export CARGO_INCREMENTAL=0
             export DEB_ARCH=amd64
-            python3 ./build.py --flutter --drm --hwcodec --unix-file-copy-paste --skip-cargo
+            python3 ./build.py --flutter --hwcodec --unix-file-copy-paste --skip-cargo
             for name in rustdesk*??.deb; do
               mv "$name" "${name%%.deb}-x86_64.deb"
             done
