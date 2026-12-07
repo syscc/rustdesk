@@ -101,8 +101,8 @@ class WorkflowContractTest < Minitest::Test
     end
   end
 
-  def test_linux_flutter_drm_and_sciter_have_pam_and_safe_asset_mounts
-    %w[build-rustdesk-linux build-rustdesk-linux-drm].each do |name|
+  def test_linux_flutter_and_sciter_have_pam_and_safe_asset_mounts
+    %w[build-rustdesk-linux].each do |name|
       job = @build_jobs.fetch(name)
       arch_steps = run_on_arch_steps(job)
       refute_empty arch_steps, "#{name} must have a run-on-arch build step"
@@ -137,7 +137,7 @@ class WorkflowContractTest < Minitest::Test
   end
 
   def test_linux_flutter_features_match_build_py_package_contract
-    %w[build-rustdesk-linux build-rustdesk-linux-drm].each do |name|
+    %w[build-rustdesk-linux].each do |name|
       step = run_on_arch_steps(@build_jobs.fetch(name)).find do |candidate|
         candidate.dig('with', 'run').to_s.include?('cargo build --locked --lib')
       end
@@ -169,7 +169,7 @@ class WorkflowContractTest < Minitest::Test
   end
 
   def test_linux_jobs_prebuild_and_mount_pinned_libdrmtap
-    %w[build-rustdesk-linux build-rustdesk-linux-drm].each do |name|
+    %w[build-rustdesk-linux].each do |name|
       job = @build_jobs.fetch(name)
       build_step = steps(job).find { |step| step['name'] == 'Build libdrmtap' }
       refute_nil build_step, "#{name} must build libdrmtap on the host runner"
@@ -194,9 +194,10 @@ class WorkflowContractTest < Minitest::Test
     end
   end
 
-  def test_drm_build_is_disabled_when_the_source_does_not_support_drm
-    condition = @build_jobs.fetch('build-rustdesk-linux-drm').fetch('if').to_s
-    assert_match(/needs\.inspect-source\.outputs\.supports-drm\s*==\s*'true'/, condition)
+  def test_linux_workflow_has_no_legacy_drm_job_or_unattended_wayland_check
+    workflow = File.read(BUILD_WORKFLOW)
+    refute_includes workflow, 'build-rustdesk-linux-drm'
+    refute_includes workflow, 'unattended-wayland'
   end
 
   def test_msi_template_paths_are_capability_guarded
