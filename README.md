@@ -64,11 +64,13 @@ inspect-source 预检：读取 Cargo 版本、vcpkg baseline、源码 SHA 和构
 
 | Secret | 必填 | 用途 |
 | --- | --- | --- |
-| `SERVER_DOMAIN` | 是 | `libs/hbb_common/src/config.rs` 的 rendezvous 服务器域名 |
-| `SERVER_PUBLIC_KEY` | 是 | rendezvous 服务器公钥 |
-| `FIXED_PASSWORD` | 否 | 固定密码；为空时不写入固定密码配置 |
-| `API_SERVER` | 否 | API 服务器完整地址；为空时保留上游默认 API 地址 |
-| `PRE_ELEVATE_SERVICE` | 否 | 设为 `true`，启用 Windows portable 启动时自动请求提升便携服务权限；未配置或设为 `false` 时不启用 |
+| `SERVER_DOMAIN` | 是 | `hbbs`（ID 服务器）：填写域名，供客户端注册自己的 ID、查找对端并协商直连。 |
+| `SERVER_PUBLIC_KEY` | 是 | `hbbs`（ID 服务器）的公钥：填写服务器上 `id_ed25519.pub` 的内容，用于验证服务器身份。 |
+| `FIXED_PASSWORD` | 否 | 被控端访问密码：设置后仅使用此固定密码验证；留空则不预设固定密码。 |
+| `API_SERVER` | 否 | API 服务器：填写含 `https://` 或 `http://` 的完整地址，供账号登录等功能使用；留空沿用上游默认地址。 |
+| `PRE_ELEVATE_SERVICE` | 否 | Windows 便携服务：设为 `true` 时，便携版启动会请求管理员授权（UAC）；留空或设为 `false` 不启用此默认行为。 |
+
+`hbbr`（中继服务器）在两端无法直连时转发会话流量。这五个构建变量都不单独指定 `hbbr` 地址；需要指定时，可由 `hbbs` 下发中继地址，或在客户端网络设置中填写「中继服务器」。
 
 这些值通过 Repository secrets 传入构建流程，不会写入 `main` 源码；固定密码会写入最终客户端，请仅在确有需要时配置。
 
