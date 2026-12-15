@@ -615,6 +615,37 @@ class WorkflowContractTest < Minitest::Test
                  'a detection-only sync leaves the gap it found open, so publishing must be on'
   end
 
+  def test_windows_unzip_prerequisite_and_i686_usbmmidd_extraction_contract
+    flutter_job = @build_jobs.fetch('build-for-windows-flutter')
+    unzip_steps = steps(flutter_job).select { |step| step['name'] == 'Ensure unzip is available for Flutter' }
+    assert_equal 1, unzip_steps.length
+    step = unzip_steps.first
+    assert_equal 'bash', step['shell']
+    run = step['run'].to_s
+    assert_includes run, 'command -v unzip'
+    assert_includes run, 'choco install unzip --yes --no-progress'
+    assert_includes run, 'C:/ProgramData/chocolatey/bin" >> "$GITHUB_PATH"'
+    flutter_index = steps(flutter_job).index(unzip_steps.first)
+    install_index =
+      steps(flutter_job).index(steps(flutter_job).find { |s| s['name'] == 'Install flutter' })
+    assert_operator flutter_index, :<, install_index, 'unzip prerequisite must run before Install flutter'
+
+    sciter_job = @build_jobs.fetch('build-for-windows-sciter')
+    sciter_runs = steps(sciter_job).flat_map { |s| Array(s['run']) }.join("
+")
+    assert_includes sciter_runs, "pwsh -NoProfile -NonInteractive -Command 'Expand-Archive usbmmidd_v2.zip -DestinationPath .'"
+    refute_match(/unzip usbmmidd_v2\.zip/, sciter_runs, 'i686 must not extract usbmmidd_v2.zip with bare unzip')
+    curl_index = sciter_runs.index('curl -LJ -o ./usbmmidd_v2.zip')
+    expand_index = sciter_runs.index("Expand-Archive usbmmidd_v2.zip")
+    sha_index = sciter_runs.index('629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51')
+    assert curl_index && expand_index
+    assert_operator curl_index, :<, expand_index, 'usbmmidd_v2.zip download must precede extraction'
+    if sha_index
+      assert_operator sha_index, :<, expand_index, 'usbmmidd_v2.zip must be extracted only after the SHA256 check'
+    end
+    assert_includes sciter_runs, 'rm -rf ./usbmmidd_v2/deviceinstaller.exe ./usbmmidd_v2/usbmmidd.bat'
+  end
+
   private
 
   # Loaded lazily so the existing workflow tests still run before this file lands.
