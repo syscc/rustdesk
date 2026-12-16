@@ -2,6 +2,8 @@
 
 require 'minitest/autorun'
 require 'yaml'
+require 'open3'
+require 'tmpdir'
 
 class WorkflowContractTest < Minitest::Test
   ROOT = File.expand_path('../..', __dir__)
@@ -265,9 +267,51 @@ class WorkflowContractTest < Minitest::Test
       [job.fetch('target'), job.fetch('os')]
     end.to_h
     assert_equal({
-      'x86_64-apple-darwin' => 'macos-15-intel',
-      'aarch64-apple-darwin' => 'macos-15'
+      'x86_64-apple-darwin' => 'macos-26-intel',
+      'aarch64-apple-darwin' => 'macos-26'
     }, runners)
+  end
+
+  def test_macos_build_runtime_avoids_homebrew_llvm
+    macos = @build_jobs.fetch('build-for-macOS')
+    runtime = steps(macos).find { |step| step['name'] == 'Install build runtime' }
+    refute_nil runtime
+    script = runtime.fetch('run')
+
+    [
+      [true, ['install create-dmg']],
+      [false, ['install create-dmg', 'install pkg-config']]
+    ].each do |pkg_config_available, expected_calls|
+      Dir.mktmpdir('macos-build-runtime') do |directory|
+        bin = File.join(directory, 'bin')
+        Dir.mkdir(bin)
+        brew = File.join(bin, 'brew')
+        File.write(brew, <<~SH)
+          #!/bin/sh
+          echo "$*" >> "$BREW_LOG"
+        SH
+        File.chmod(0o755, brew)
+
+        if pkg_config_available
+          pkg_config = File.join(bin, 'pkg-config')
+          File.write(pkg_config, <<~SH)
+            #!/bin/sh
+            exit 0
+          SH
+          File.chmod(0o755, pkg_config)
+        end
+
+        log = File.join(directory, 'brew-calls.log')
+        _stdout, stderr, status = Open3.capture3(
+          { 'PATH' => bin, 'BREW_LOG' => log }, '/bin/bash', '-e', '-c', script
+        )
+        assert status.success?, "runtime script failed: #{stderr}"
+
+        calls = File.exist?(log) ? File.readlines(log).map(&:chomp) : []
+        assert_equal expected_calls, calls,
+                     "unexpected brew calls with pkg-config #{pkg_config_available ? 'available' : 'unavailable'}"
+      end
+    end
   end
 
   def test_macos_dmg_is_normalized_without_duplicate_architecture
@@ -644,6 +688,105 @@ class WorkflowContractTest < Minitest::Test
       assert_operator sha_index, :<, expand_index, 'usbmmidd_v2.zip must be extracted only after the SHA256 check'
     end
     assert_includes sciter_runs, 'rm -rf ./usbmmidd_v2/deviceinstaller.exe ./usbmmidd_v2/usbmmidd.bat'
+  end
+
+  def test_build_download_hash_pins_precede_asset_use
+    syft = steps(@build_jobs.fetch('generate-sbom'))
+    install_syft = syft.find { |step| step['name'] == 'Install Syft' }
+    refute_nil install_syft
+    assert_equal 1, [install_syft.key?('run'), install_syft.key?('uses')].count(true)
+    syft_run = install_syft.fetch('run')
+    assert_match(%r{/releases/download/v1\.42\.3/syft_1\.42\.3_linux_amd64\.tar\.gz}, syft_run)
+    assert_includes syft_run, '0d6be741479eddd2c8644a288990c04f3df0d609bbc1599a005532a9dff63509'
+    assert_operator syft_run.index('sha256sum -c -'), :<, syft_run.index('tar -xzf')
+    assert_includes syft_run, '"$RUNNER_TEMP/syft" >> "$GITHUB_PATH"'
+
+    windows = steps(@build_jobs.fetch('build-for-windows-flutter'))
+    engine = windows.find { |step| step['name'] == 'Replace engine with rustdesk custom flutter engine' }
+    engine_script = engine.fetch('run')
+    assert_match(/windows-x64-release\.zip: SHA-256 mismatch/, engine_script)
+    assert_match(/rolling URL will fail closed.*refresh SHA-256 only after review/, engine_script)
+    assert_includes engine_script, 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e'
+    assert_operator engine_script.index('Invoke-WebRequest'), :<, engine_script.index('Get-FileHash')
+    assert_operator engine_script.index('Get-FileHash'), :<, engine_script.index('Expand-Archive')
+
+    flutter_build = windows.find { |step| step['name'] == 'Build rustdesk' }.fetch('run')
+    shared_hash = @build.fetch('env').fetch('USBMMIDD_V2_SHA256')
+    assert_equal 1, flutter_build.scan('${{ env.USBMMIDD_V2_SHA256 }}').length
+    assert_operator flutter_build.index('Invoke-WebRequest -Uri https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2'), :<, flutter_build.index('Get-FileHash')
+    assert_operator flutter_build.index('Get-FileHash'), :<, flutter_build.index('Expand-Archive')
+    assert_equal '629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51', shared_hash
+
+    sciter_steps = steps(@build_jobs.fetch('build-for-windows-sciter'))
+    sciter_build = sciter_steps.find { |step| step['name'] == 'Build rustdesk' }.fetch('run')
+    assert_match(/echo "\$\{\{ env\.USBMMIDD_V2_SHA256 \}\}  \.\/usbmmidd_v2\.zip" \| sha256sum -c -/, sciter_build)
+    assert_includes sciter_build, '285f3e6a051a7c61845cd7e4d2120781b6bdf411239f70a85c65b38a52d38f28'
+    assert_operator sciter_build.index('curl -LJ -o ./Release/sciter.dll'), :<, sciter_build.index('sha256sum -c -')
+    assert_operator sciter_build.index('sha256sum -c -'), :<, sciter_build.index('echo "output_folder=./Release"')
+    usbmmidd_download = sciter_build.index('curl -LJ -o ./usbmmidd_v2.zip')
+    usbmmidd_hash = sciter_build.index('sha256sum -c -', usbmmidd_download)
+    assert_operator usbmmidd_download, :<, usbmmidd_hash
+    assert_operator usbmmidd_hash, :<, sciter_build.index('Expand-Archive usbmmidd_v2.zip')
+    assert_includes sciter_build, "pwsh -NoProfile -NonInteractive -Command 'Expand-Archive usbmmidd_v2.zip -DestinationPath .'"
+
+    driver_build = flutter_build
+    assert_includes driver_build, %q{$checksum_driver = 'c4cf4d3b48c4d9079b243edc43bb1db03b076282bc259c9f49883e9db20fa8b5'}
+    assert_includes driver_build, %q{$checksum_adapter = 'e90e5d52c8807b4c6293c78a52479338715e0bf396b1b34802777b8c452e6781'}
+    %w[rustdesk_printer_driver_v4-1.4.zip printer_driver_adapter.zip].each do |archive|
+      download = driver_build.index("-OutFile #{archive}")
+      checksum = driver_build.index("Get-FileHash -Path #{archive}")
+      extraction = driver_build.index("Expand-Archive #{archive}")
+      assert download && checksum && extraction, "#{archive} must be downloaded, checked, then extracted"
+      assert_operator download, :<, checksum
+      assert_operator checksum, :<, extraction
+    end
+    assert_includes driver_build, '::warning::Printer driver ZIP SHA-256 mismatch'
+    assert_includes driver_build, '::warning::Printer driver adapter SHA-256 mismatch'
+    assert_includes driver_build, '::warning::Printer driver download or extraction failed'
+
+    macos = steps(@build_jobs.fetch('build-for-macOS'))
+    rcodesign = macos.find { |step| step['name'] == 'Install rcodesign tool' }.fetch('run')
+    assert_includes rcodesign, '7031ee75ca2a55c558071701078517c05d959e012dd87833ac6b4a23c5ff52b9'
+    assert_operator rcodesign.index('wget'), :<, rcodesign.index('shasum -a 256 -c -')
+    assert_operator rcodesign.index('shasum -a 256 -c -'), :<, rcodesign.index('tar -zxvf')
+    nasm = macos.find { |step| step['name'] == 'Install NASM' }.fetch('run')
+    assert_includes nasm, '0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75'
+    assert_operator nasm.index('wget'), :<, nasm.index('shasum -a 256 -c -')
+    assert_operator nasm.index('shasum -a 256 -c -'), :<, nasm.index('unzip')
+
+    linux_run = run_on_arch_steps(@build_jobs.fetch('build-rustdesk-linux')).first.dig('with', 'run')
+    assert_includes linux_run, 'rust-1.75.0-x86_64-unknown-linux-gnu) RUST_SHA256='
+    assert_includes linux_run, 'rust-1.75.0-aarch64-unknown-linux-gnu) RUST_SHA256='
+    assert_includes linux_run, '473978b6f8ff216389f9e89315211c6b683cf95a966196e7914b46e8cf0d74f6'
+    assert_includes linux_run, '30828cd904fcfb47f1ac43627c7033c903889ea4aca538f53dcafbb3744a9a73'
+    assert_includes linux_run, 'a7c82f551a9eae018e078f6bb186171e5a77920d35a3d75a61d9a593d0a9e4ae'
+    assert_operator linux_run.index('sha256sum -c -'), :<, linux_run.index('tar -zxvf rust.tar.gz')
+    assert_operator linux_run.index('sha256sum -c -'), :<, linux_run.index('tar xf flutter_linux_')
+    flutter_hash_check = linux_run.index('sha256sum -c -', linux_run.index('wget https://storage.googleapis.com/'))
+    assert_operator linux_run.index('3.24.5) FLUTTER_SHA256='), :<, flutter_hash_check
+    assert_operator flutter_hash_check, :<, linux_run.index('tar xf flutter_linux_')
+    assert_includes linux_run, '3.24.5) ELINUX_COMMIT='
+    assert_includes linux_run, 'ac5e8387cdeadece7ed747d99da24d02adb354a6'
+    assert_includes linux_run, 'git reset --hard "${ELINUX_COMMIT:?no pinned flutter-elinux commit for this FLUTTER_VERSION}"'
+    assert_includes linux_run, 'git reset --hard "${ELINUX_COMMIT:?no pinned flutter-elinux commit for this FLUTTER_VERSION}"'
+
+    sciter_install = run_on_arch_steps(@build_jobs.fetch('build-rustdesk-linux-sciter')).first.dig('with', 'install')
+    assert_includes sciter_install, '3.29.7) CMAKE_COMMIT='
+    assert_includes sciter_install, '928571f3c25637ed7d38fb100b3966ce1e2ab51f'
+    assert_operator sciter_install.index('git clone --depth 1 https://github.com/kitware/cmake'), :<, sciter_install.index('CMAKE_COMMIT=')
+    assert_operator sciter_install.index('CMAKE_COMMIT='), :<, sciter_install.index('git -C /tmp/cmake rev-parse HEAD')
+    assert_operator sciter_install.index('git -C /tmp/cmake rev-parse HEAD'), :<, sciter_install.index('./bootstrap')
+    assert_includes sciter_install, 'rust-1.75.0-armv7-unknown-linux-gnueabihf) RUST_SHA256='
+    assert_includes sciter_install, 'nasm_${{ env.SCITER_NASM_DEBVERSION }}_${{ matrix.job.deb_arch }}.deb'
+    assert_includes sciter_install, 'nasm_2.15.05-1_amd64) NASM_SHA256='
+    assert_includes sciter_install, 'nasm_2.15.05-1_armhf) NASM_SHA256='
+    assert_includes sciter_install, 'bd876a75f72040d96be2fb882770b16b482ac0ab15d7e3ad24e6d25b7c74bcf7'
+    assert_includes sciter_install, 'c860caec653b865d5b83359452d97b11f1b3ba5b18b07cac554cf72550b3bfc9'
+    assert_includes sciter_install, 'b75ac48595c6029e043f72c32024a1d7c5d18a54b57aca2e61a2114c7019a8a6'
+    nasm_download = sciter_install.index('wget --output-document nasm.deb')
+    nasm_checksum = sciter_install.index('sha256sum -c -', nasm_download)
+    assert_operator nasm_download, :<, nasm_checksum
+    assert_operator nasm_checksum, :<, sciter_install.index('dpkg -i nasm.deb')
   end
 
   private
