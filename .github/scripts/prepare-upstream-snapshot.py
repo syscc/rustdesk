@@ -396,23 +396,16 @@ def push_snapshot(source: Path, repository: str, snapshot_ref: str) -> None:
     token = os.environ.get("GITHUB_TOKEN", "").strip()
     if not token:
         raise SnapshotError("GITHUB_TOKEN is required to push a snapshot")
-    environment = os.environ.copy()
-    environment.update(
-        {
-            "GIT_CONFIG_COUNT": "1",
-            "GIT_CONFIG_KEY_0": "http.extraheader",
-            "GIT_CONFIG_VALUE_0": f"AUTHORIZATION: bearer {token}",
-        }
-    )
     run(
         [
             "git",
+            "-c",
+            f"http.extraheader=AUTHORIZATION: bearer {token}",
             "push",
             repository_url(repository),
             f"HEAD:refs/heads/{snapshot_ref}",
         ],
         cwd=source,
-        env=environment,
     )
 
 
