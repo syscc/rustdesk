@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -396,11 +397,14 @@ def push_snapshot(source: Path, repository: str, snapshot_ref: str) -> None:
     token = os.environ.get("GITHUB_TOKEN", "").strip()
     if not token:
         raise SnapshotError("GITHUB_TOKEN is required to push a snapshot")
+    basic_auth = base64.b64encode(f"x-access-token:{token}".encode()).decode()
     run(
         [
             "git",
             "-c",
-            f"http.extraheader=AUTHORIZATION: bearer {token}",
+            "credential.helper=",
+            "-c",
+            f"http.extraheader=AUTHORIZATION: basic {basic_auth}",
             "push",
             repository_url(repository),
             f"HEAD:refs/heads/{snapshot_ref}",
