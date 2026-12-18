@@ -1,0 +1,131 @@
+name: Prepare upstream RustDesk build snapshot
+
+on:
+  workflow_dispatch:
+    inputs:
+      source-tag:
+        description: Stable upstream RustDesk tag to snapshot
+        required: true
+        default: "1.5.5"
+        type: string
+      snapshot-ref:
+        description: Branch ref that will hold the prepared snapshot
+        required: true
+        default: "syscc-build-manual"
+        type: string
+      apply-syscc-overrides:
+        description: Apply the configured client overrides to the snapshot
+        required: true
+        default: false
+        type: boolean
+      apply-hbb-overrides:
+        description: Apply rendezvous domain and public key to the hbb_common submodule
+        required: true
+        default: false
+        type: boolean
+      pre-elevate-service:
+        description: Enable Windows portable-service elevation by default
+        required: true
+        default: false
+        type: boolean
+      upload-artifact:
+        description: Upload packages as Actions artifacts in the dispatched snapshot build
+        required: true
+        default: true
+        type: boolean
+      upload-tag:
+        description: Artifact and optional Release tag used by the snapshot build
+        required: true
+        default: "snapshot"
+        type: string
+      publish-release:
+        description: Publish the dispatched build to a Release in this repository
+        required: true
+        default: false
+        type: boolean
+      push-snapshot:
+        description: Push the prepared snapshot ref to this repository
+        required: true
+        default: false
+        type: boolean
+      dispatch-build:
+        description: Dispatch the snapshot workflow after pushing the snapshot ref
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  actions: write
+
+env:
+  SERVER_DOMAIN: "${{ secrets.SERVER_DOMAIN }}"
+  SERVER_PUBLIC_KEY: "${{ secrets.SERVER_PUBLIC_KEY }}"
+  # FIXED_PASSWORD is intentionally not passed into public snapshots until its managed-credential design is complete.
+  API_SERVER: "${{ secrets.API_SERVER }}"
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      source-sha: ${{ steps.snapshot.outputs.source-sha }}
+      snapshot-ref-sha: ${{ steps.snapshot.outputs.snapshot-ref-sha }}
+      snapshot-ref: ${{ steps.snapshot.outputs.snapshot-ref }}
+      upload-tag: ${{ steps.snapshot.outputs.upload-tag }}
+    steps:
+      - name: Checkout syscc build helpers
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Prepare upstream snapshot
+        id: snapshot
+        shell: bash
+        env:
+          SOURCE_REPOSITORY: rustdesk/rustdesk
+          TARGET_REPOSITORY: ${{ github.repository }}
+          SOURCE_TAG: ${{ inputs.source-tag }}
+          SNAPSHOT_REF: ${{ inputs.snapshot-ref }}
+          APPLY_SYSCC_OVERRIDES: ${{ inputs.apply-syscc-overrides }}
+          APPLY_HBB_OVERRIDES: ${{ inputs.apply-hbb-overrides }}
+          PRE_ELEVATE_SERVICE: ${{ inputs.pre-elevate-service }}
+          UPLOAD_ARTIFACT: ${{ inputs.upload-artifact }}
+          UPLOAD_TAG: ${{ inputs.upload-tag }}
+          PUBLISH_RELEASE: ${{ inputs.publish-release }}
+          DISPATCH_BUILD: ${{ inputs.dispatch-build }}
+          PUSH_SNAPSHOT: ${{ inputs.push-snapshot }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          args=(
+            --source-repository "$SOURCE_REPOSITORY"
+            --source-tag "$SOURCE_TAG"
+            --target-repository "$TARGET_REPOSITORY"
+            --snapshot-ref "$SNAPSHOT_REF"
+            --override-script "$GITHUB_WORKSPACE/.github/actions/apply-overrides/apply.py"
+            --work-directory "$RUNNER_TEMP/rustdesk-upstream-source"
+            --upload-tag "$UPLOAD_TAG"
+          )
+          if [[ "$APPLY_SYSCC_OVERRIDES" == "true" ]]; then
+            args+=(--apply-syscc-overrides)
+          fi
+          if [[ "$APPLY_HBB_OVERRIDES" == "true" ]]; then
+            args+=(--apply-hbb-overrides)
+          fi
+          if [[ "$PRE_ELEVATE_SERVICE" == "true" ]]; then
+            args+=(--pre-elevate-service)
+          fi
+          if [[ "$UPLOAD_ARTIFACT" == "true" ]]; then
+            args+=(--upload-artifact)
+          fi
+          if [[ "$PUBLISH_RELEASE" == "true" ]]; then
+            args+=(--publish-release)
+          fi
+          if [[ "$PUSH_SNAPSHOT" == "true" ]]; then
+            args+=(--push)
+          fi
+          if [[ "$DISPATCH_BUILD" == "true" ]]; then
+            args+=(--dispatch)
+          fi
+          python3 .github/scripts/prepare-upstream-snapshot.py "${args[@]}"

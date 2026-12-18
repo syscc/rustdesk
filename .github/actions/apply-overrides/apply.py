@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 
-ROOT = Path(os.environ.get("GITHUB_WORKSPACE", Path.cwd())).resolve()
+ROOT = Path(os.environ.get("SYSCC_SOURCE_ROOT", os.environ.get("GITHUB_WORKSPACE", Path.cwd()))).resolve()
 SRC_PATH = ROOT / "src/common.rs"
 HBB_CONFIG_PATH = ROOT / "libs/hbb_common/src/config.rs"
 CUSTOM_SETTINGS_MARKER = "// syscc custom settings from repository variables"
@@ -234,9 +234,16 @@ def apply_pre_elevate_service() -> None:
 
 
 if __name__ == "__main__":
-    if os.environ.get("APPLY_SYSCC_OVERRIDES", "true") == "true":
+    applied_source = os.environ.get("APPLY_SYSCC_OVERRIDES", "true") == "true"
+    applied_hbb = os.environ.get(
+        "APPLY_HBB_CONFIG_OVERRIDES",
+        os.environ.get("APPLY_SYSCC_OVERRIDES", "true"),
+    ) == "true"
+    if applied_source:
         apply_source_overrides()
+    if applied_hbb:
         apply_hbb_config_override()
+    if applied_source or applied_hbb:
         print("Applied syscc repository-variable changes to the checked-out source")
     if os.environ.get("PRE_ELEVATE_SERVICE") == "true":
         apply_pre_elevate_service()
