@@ -57,6 +57,7 @@ on:
 permissions:
   contents: write
   actions: write
+  workflows: write
 
 env:
   SERVER_DOMAIN: "${{ secrets.SERVER_DOMAIN }}"
