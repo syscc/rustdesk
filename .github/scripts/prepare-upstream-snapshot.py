@@ -406,6 +406,7 @@ def push_snapshot(source: Path, repository: str, snapshot_ref: str) -> None:
             "-c",
             f"http.extraheader=AUTHORIZATION: basic {basic_auth}",
             "push",
+            "--no-thin",
             repository_url(repository),
             f"HEAD:refs/heads/{snapshot_ref}",
         ],
