@@ -365,14 +365,22 @@ def ensure_clean_submodules(source: Path) -> None:
 
 
 def commit_snapshot(source: Path, snapshot_ref: str) -> tuple[str, str]:
-    source_head = run(["git", "rev-parse", "HEAD"], cwd=source, capture=True)
     run(["git", "config", "user.name", "syscc snapshot"], cwd=source)
     run(["git", "config", "user.email", "actions@syscc.invalid"], cwd=source)
-    run(["git", "switch", "--orphan", snapshot_ref, "--discard-changes"], cwd=source)
-    run(["git", "checkout", source_head, "--", "."], cwd=source)
     run(["git", "add", "-A"], cwd=source)
-    run(["git", "commit", "-m", f"syscc: prepare RustDesk {snapshot_ref} snapshot"], cwd=source)
-    base_sha = run(["git", "rev-parse", "HEAD"], cwd=source, capture=True)
+    tree_sha = run(["git", "write-tree"], cwd=source, capture=True)
+    base_sha = run(
+        [
+            "git",
+            "commit-tree",
+            tree_sha,
+            "-m",
+            f"syscc: prepare RustDesk {snapshot_ref} snapshot",
+        ],
+        cwd=source,
+        capture=True,
+    )
+    run(["git", "switch", "-C", snapshot_ref, base_sha], cwd=source)
 
     metadata_path = source / METADATA_PATH
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
