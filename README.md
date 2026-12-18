@@ -40,9 +40,9 @@ inspect-source 预检：读取 Cargo 版本、vcpkg baseline、源码 SHA 和构
 
 指定 tag 时，主体代码来自该 tag；服务器域名、公钥以及启用的可选配置由 `main` 中的替换脚本在构建时注入。
 
-当前正在实施方案 3：`.github/workflows/prepare-upstream-snapshot.yml` 是第一阶段实验入口。它按指定的上游稳定 tag 创建本地构建快照，保留上游源码、workflow、actions、patches 和构建脚本，并生成快照内的触发入口。默认只在 runner 临时目录准备快照，不 push 快照 ref，也不触发构建；只有显式开启对应输入后才会执行远端写入或调度。
+当前正在实施方案 3：`.github/workflows/prepare-upstream-snapshot.yml` 是第一阶段实验入口。它按指定的上游稳定 tag 创建本地构建快照，保留上游源码、workflow、actions、patches 和构建脚本，并生成快照内的触发入口。默认只在 runner 临时目录准备快照，不 push 快照 ref，也不触发构建；只有显式开启对应输入后才会执行远端写入或调度。启用 `dispatch-build` 时，快照入口使用 `push` 事件自启动，避免 GitHub API 按默认分支加载错误的 workflow。
 
-快照改写器位于 `.github/scripts/prepare-upstream-snapshot.py`。它会固定上游 commit、验证构建 workflow、为上游 Release 步骤增加 `publish-release` 门控、生成快照元数据，并调用 `.github/actions/apply-overrides/apply.py`。`FIXED_PASSWORD` 在公开快照路径中被主动阻断，直到受管凭据方案完成。现有 `flutter-build.yml` 和正式入口暂时保留，作为迁移期间的基线。
+快照改写器位于 `.github/scripts/prepare-upstream-snapshot.py`。它会固定上游 commit、验证构建 workflow、为上游 Release 步骤增加 `publish-release` 门控、生成快照元数据，并调用 `.github/actions/apply-overrides/apply.py`。`FIXED_PASSWORD` 在公开快照路径中被主动阻断，直到受管凭据方案完成。推送包含 `.github/workflows` 的快照需要配置 `SNAPSHOT_TOKEN`（具有 workflow 文件写权限的 PAT 或 GitHub App token）；默认 `GITHUB_TOKEN` 只能用于普通内容写入。现有 `flutter-build.yml` 和正式入口暂时保留，作为迁移期间的基线。
 
 ## 自动同步上游正式版
 

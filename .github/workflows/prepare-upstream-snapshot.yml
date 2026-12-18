@@ -49,20 +49,18 @@ on:
         default: false
         type: boolean
       dispatch-build:
-        description: Dispatch the snapshot workflow after pushing the snapshot ref
+        description: Generate a push-triggered snapshot build after pushing the snapshot ref
         required: true
         default: false
         type: boolean
 
 permissions:
   contents: write
-  actions: write
-  workflows: write
 
 env:
   SERVER_DOMAIN: "${{ secrets.SERVER_DOMAIN }}"
   SERVER_PUBLIC_KEY: "${{ secrets.SERVER_PUBLIC_KEY }}"
-  # FIXED_PASSWORD is intentionally not passed into public snapshots until its managed-credential design is complete.
+  # A PAT or GitHub App token with workflow-file write permission is required for pushes that include .github/workflows.
   API_SERVER: "${{ secrets.API_SERVER }}"
 
 jobs:
@@ -96,6 +94,7 @@ jobs:
           PUBLISH_RELEASE: ${{ inputs.publish-release }}
           DISPATCH_BUILD: ${{ inputs.dispatch-build }}
           PUSH_SNAPSHOT: ${{ inputs.push-snapshot }}
+          SNAPSHOT_TOKEN: ${{ secrets.SNAPSHOT_TOKEN }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail

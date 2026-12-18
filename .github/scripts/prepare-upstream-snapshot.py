@@ -13,8 +13,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -197,7 +195,14 @@ def adapt_build_workflow(build_workflow: str) -> str:
     return "".join(lines)
 
 
-def snapshot_workflow(build_workflow: str) -> str:
+def snapshot_workflow(
+    build_workflow: str,
+    *,
+    trigger_on_push: bool,
+    upload_artifact: bool,
+    upload_tag: str,
+    publish_release: bool,
+) -> str:
     inputs = workflow_call_inputs(build_workflow)
     missing = [name for name in REQUIRED_BUILD_INPUTS if name not in inputs]
     if missing:
@@ -208,31 +213,15 @@ def snapshot_workflow(build_workflow: str) -> str:
     publish_metadata = ""
     if "publish-update-metadata" in inputs:
         publish_metadata = "      publish-update-metadata: false\n"
+    push_trigger = ""
+    if trigger_on_push:
+        push_trigger = "  push:\n    branches:\n      - 'syscc-build/**'\n"
 
     return f'''name: Syscc upstream snapshot build
-run-name: RustDesk ${{{{ inputs.upload-tag }}}} from ${{{{ github.ref_name }}}}
+run-name: RustDesk upstream snapshot build
 
 on:
-  workflow_dispatch:
-    inputs:
-      source-ref:
-        description: Compatibility input; the snapshot source is already fixed by this ref
-        required: true
-        type: string
-      upload-artifact:
-        description: Upload the packages as Actions artifacts
-        required: true
-        default: false
-        type: boolean
-      publish-release:
-        description: Publish packages to the target repository Release
-        required: true
-        default: false
-        type: boolean
-      upload-tag:
-        description: Release tag passed to the upstream build workflow
-        required: true
-        type: string
+{push_trigger}  workflow_dispatch:
 
 permissions:
   contents: write
@@ -242,9 +231,9 @@ jobs:
     uses: ./.github/workflows/flutter-build.yml
     secrets: inherit
     with:
-      upload-artifact: ${{{{ inputs.upload-artifact }}}}
-      upload-tag: ${{{{ inputs.upload-tag }}}}
-      publish-release: ${{{{ inputs.publish-release }}}}
+      upload-artifact: {str(upload_artifact).lower()}
+      upload-tag: {json.dumps(upload_tag)}
+      publish-release: {str(publish_release).lower()}
 {publish_metadata}'''
 
 
@@ -396,9 +385,9 @@ def commit_snapshot(source: Path, snapshot_ref: str) -> tuple[str, str]:
 
 
 def push_snapshot(source: Path, repository: str, snapshot_ref: str) -> None:
-    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    token = os.environ.get("SNAPSHOT_TOKEN", "").strip() or os.environ.get("GITHUB_TOKEN", "").strip()
     if not token:
-        raise SnapshotError("GITHUB_TOKEN is required to push a snapshot")
+        raise SnapshotError("SNAPSHOT_TOKEN or GITHUB_TOKEN is required to push a snapshot")
     basic_auth = base64.b64encode(f"x-access-token:{token}".encode()).decode()
     run(
         [
@@ -414,47 +403,6 @@ def push_snapshot(source: Path, repository: str, snapshot_ref: str) -> None:
         ],
         cwd=source,
     )
-
-
-def dispatch_snapshot(
-    repository: str,
-    snapshot_ref: str,
-    *,
-    source_tag: str,
-    upload_artifact: bool,
-    upload_tag: str,
-    publish_release: bool,
-) -> None:
-    token = os.environ.get("GITHUB_TOKEN", "").strip()
-    if not token:
-        raise SnapshotError("GITHUB_TOKEN is required to dispatch a snapshot")
-    payload = {
-        "ref": snapshot_ref,
-        "inputs": {
-            "source-ref": source_tag,
-            "upload-artifact": "true" if upload_artifact else "false",
-            "publish-release": "true" if publish_release else "false",
-            "upload-tag": upload_tag,
-        },
-    }
-    request = urllib.request.Request(
-        f"https://api.github.com/repos/{repository}/actions/workflows/flutter-tag.yml/dispatches",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            if response.status != 204:
-                raise SnapshotError(f"Workflow dispatch returned HTTP {response.status}")
-    except urllib.error.HTTPError as error:
-        raise SnapshotError(f"Workflow dispatch returned HTTP {error.code}") from None
-    except urllib.error.URLError as error:
-        raise SnapshotError(f"Workflow dispatch failed: {error.reason}") from None
 
 
 def write_output(values: dict[str, str]) -> None:
@@ -513,7 +461,14 @@ def main() -> int:
         build_workflow = (source / BUILD_WORKFLOW_PATH).read_text(encoding="utf-8")
         adapted_build_workflow = adapt_build_workflow(build_workflow)
         (source / BUILD_WORKFLOW_PATH).write_text(adapted_build_workflow, encoding="utf-8")
-        generated_workflow = snapshot_workflow(adapted_build_workflow)
+        upload_tag = args.upload_tag or args.source_tag
+        generated_workflow = snapshot_workflow(
+            adapted_build_workflow,
+            trigger_on_push=args.dispatch,
+            upload_artifact=args.upload_artifact,
+            upload_tag=upload_tag,
+            publish_release=args.publish_release,
+        )
         (source / WORKFLOW_PATH).write_text(generated_workflow, encoding="utf-8")
         source_submodules = submodule_status(source)
         apply_overrides(
@@ -541,16 +496,8 @@ def main() -> int:
         base_sha, final_sha = commit_snapshot(source, args.snapshot_ref)
         if args.push:
             push_snapshot(source, args.target_repository, args.snapshot_ref)
-        upload_tag = args.upload_tag or args.source_tag
         if args.dispatch:
-            dispatch_snapshot(
-                args.target_repository,
-                args.snapshot_ref,
-                source_tag=args.source_tag,
-                upload_artifact=args.upload_artifact,
-                upload_tag=upload_tag,
-                publish_release=args.publish_release,
-            )
+            print("Snapshot push will trigger the snapshot workflow on its push event")
         values = {
             "source-sha": source_sha,
             "snapshot-base-sha": base_sha,

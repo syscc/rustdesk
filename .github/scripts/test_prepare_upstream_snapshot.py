@@ -68,13 +68,20 @@ class PrepareSnapshotTests(unittest.TestCase):
 
     def test_generates_snapshot_trigger_with_compatible_inputs(self):
         adapted = MODULE.adapt_build_workflow(BUILD_WORKFLOW)
-        trigger = MODULE.snapshot_workflow(adapted)
+        trigger = MODULE.snapshot_workflow(
+            adapted,
+            trigger_on_push=True,
+            upload_artifact=False,
+            upload_tag="snapshot-test",
+            publish_release=False,
+        )
 
         self.assertIn("name: Syscc upstream snapshot build", trigger)
-        self.assertIn("source-ref:", trigger)
-        self.assertIn("publish-release:", trigger)
+        self.assertIn("push:", trigger)
+        self.assertIn("publish-release: false", trigger)
+        self.assertIn('upload-tag: "snapshot-test"', trigger)
         self.assertIn("uses: ./.github/workflows/flutter-build.yml", trigger)
-        self.assertIn("publish-release: ${{ inputs.publish-release }}", trigger)
+        self.assertIn("publish-release: false", trigger)
         self.assertIn("publish-update-metadata: false", trigger)
 
     def test_rejects_non_stable_tags_and_invalid_repositories(self):
