@@ -31,6 +31,12 @@ env:
   UPLOAD_ARTIFACT: ${{ inputs.upload-artifact }}
 
 jobs:
+  build-for-windows-flutter:
+    steps:
+      - name: Build
+  build-for-windows-sciter:
+    steps:
+      - name: Build
   sbom:
     steps:
       - name: Publish Release
@@ -56,6 +62,7 @@ class PrepareSnapshotTests(unittest.TestCase):
 
         self.assertEqual(adapted.count("      publish-release:\n"), 1)
         self.assertEqual(adapted.count("inputs.publish-release == true"), 3)
+        self.assertEqual(adapted.count("- name: Install unzip"), 2)
         self.assertIn(
             "if: env.UPLOAD_ARTIFACT == 'true' && inputs.publish-release == true",
             adapted,

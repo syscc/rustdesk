@@ -129,8 +129,47 @@ def workflow_call_inputs(workflow: str) -> set[str]:
     return set(re.findall(r"(?m)^      ([A-Za-z0-9_-]+):\s*$", block))
 
 
+def inject_windows_unzip_step(build_workflow: str) -> str:
+    """Restore unzip for upstream Windows jobs on current runner images."""
+    step = (
+        "      - name: Install unzip\n"
+        "        shell: pwsh\n"
+        "        run: choco install unzip -y --no-progress\n\n"
+    )
+    lines = build_workflow.splitlines(keepends=True)
+    job_names = {"build-for-windows-flutter", "build-for-windows-sciter"}
+    job_starts = [
+        index
+        for index, line in enumerate(lines)
+        if re.fullmatch(r"  ([A-Za-z0-9_-]+):\n", line)
+        and re.fullmatch(r"  ([A-Za-z0-9_-]+):\n", line).group(1) in job_names
+    ]
+    if not job_starts:
+        raise SnapshotError("Could not find upstream Windows build jobs")
+    for job_index in reversed(job_starts):
+        next_job = len(lines)
+        for index in range(job_index + 1, len(lines)):
+            if re.fullmatch(r"  [A-Za-z0-9_-]+:\n", lines[index]):
+                next_job = index
+                break
+        block = lines[job_index:next_job]
+        if any("- name: Install unzip" in line for line in block):
+            continue
+        steps_index = next(
+            (index for index, line in enumerate(block) if line == "    steps:\n"),
+            None,
+        )
+        if steps_index is None:
+            raise SnapshotError(f"Windows job has no steps block: {lines[job_index].strip()}")
+        lines[job_index + steps_index + 1 : job_index + steps_index + 1] = step.splitlines(
+            keepends=True
+        )
+    return "".join(lines)
+
+
 def adapt_build_workflow(build_workflow: str) -> str:
-    """Add only the release gate needed by the snapshot trigger."""
+    """Add the release gate and current Windows runner compatibility needed by the snapshot."""
+    build_workflow = inject_windows_unzip_step(build_workflow)
     if "      publish-release:" not in build_workflow:
         match = re.search(r"(?m)^      upload-tag:\n(?:^        .*\n)*", build_workflow)
         if match is None:
@@ -273,6 +312,7 @@ def write_metadata(
     override_script: Path,
     source_submodules: list[dict[str, Any]],
     materialized_submodules: list[str],
+    compatibility_patches: list[str] | None = None,
 ) -> None:
     metadata = {
         "schema": 1,
@@ -284,6 +324,7 @@ def write_metadata(
         "override_script_sha256": file_sha256(override_script),
         "submodules": source_submodules,
         "materialized_submodules": materialized_submodules,
+        "compatibility_patches": compatibility_patches or [],
     }
     target = source / METADATA_PATH
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -500,6 +541,7 @@ def main() -> int:
             override_script=args.override_script.resolve(),
             source_submodules=source_submodules,
             materialized_submodules=materialized_submodules,
+            compatibility_patches=["windows-unzip"],
         )
         base_sha, final_sha = commit_snapshot(source, args.snapshot_ref)
         if args.push:
