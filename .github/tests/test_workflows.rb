@@ -10,6 +10,7 @@ class WorkflowContractTest < Minitest::Test
   BUILD_WORKFLOW = File.join(ROOT, '.github', 'workflows', 'flutter-build.yml')
   TAG_WORKFLOW = File.join(ROOT, '.github', 'workflows', 'flutter-tag.yml')
   SYNC_WORKFLOW = File.join(ROOT, '.github', 'workflows', 'sync-latest.yml')
+  PREPARE_WORKFLOW = File.join(ROOT, '.github', 'workflows', 'prepare-upstream-snapshot.yml')
   SYNC_RELEASE_ACTION = File.join(ROOT, '.github', 'actions', 'check-latest-release', 'action.yml')
   SYNC_OUTPUT_KEYS = %w[upstream-tag upstream-version local-version sync]
   SOURCE_SHA_REF = '${{ needs.inspect-source.outputs.source-sha }}'
@@ -18,6 +19,7 @@ class WorkflowContractTest < Minitest::Test
   def setup
     @build = YAML.load_file(BUILD_WORKFLOW)
     @tag = YAML.load_file(TAG_WORKFLOW)
+    @prepare = YAML.load_file(PREPARE_WORKFLOW)
     @build_jobs = @build.fetch('jobs')
     @tag_jobs = @tag.fetch('jobs')
   end
@@ -654,6 +656,19 @@ class WorkflowContractTest < Minitest::Test
     assert_equal true, forwarded['publish-release']
     assert_equal true, forwarded['push-snapshot']
     assert_equal true, forwarded['dispatch-build']
+  end
+  def test_snapshot_preparer_exposes_reusable_workflow_contract
+    call = event_config(@prepare).fetch('workflow_call')
+    inputs = call.fetch('inputs')
+    %w[source-tag snapshot-ref apply-syscc-overrides apply-hbb-overrides upload-artifact upload-tag publish-release push-snapshot dispatch-build].each do |name|
+      assert inputs.key?(name), "snapshot workflow_call must expose #{name}"
+    end
+    assert_equal false, inputs.fetch('pre-elevate-service').fetch('default')
+
+    checkout = @prepare.fetch('jobs').fetch('prepare').fetch('steps').find do |step|
+      step['name'] == 'Checkout syscc build helpers'
+    end
+    assert_equal 'actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5', checkout.fetch('uses')
   end
 
   def test_windows_unzip_prerequisite_and_i686_usbmmidd_extraction_contract
