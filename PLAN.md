@@ -1,6 +1,6 @@
 # RustDesk：基于上游 tag 构建快照的方案
 
-状态：已选择方案 3，方案已定稿，第一阶段已开始实施。已新增本地快照准备器、实验 workflow 和对应测试；尚未 push 构建快照、触发 GitHub Actions 或发布 Release。原有正式构建链暂时保留作为迁移基线。
+状态：已选择方案 3，方案已定稿，第一阶段已实施，自动同步入口已切换为快照流程。已完成本地和 GitHub 快照验证；尚未在配置 `SNAPSHOT_TOKEN` 后运行新的自动同步快照发布。原有完整构建 workflow 暂时保留作为回退基线。
 
 ## 一、目标与最终形态
 
@@ -79,7 +79,7 @@ syscc-build/<upstream-version>-<github-run-id>
 
 快照中的构建入口可以是对上游 `flutter-tag.yml` 的最小适配，或一个只负责调用快照内 `flutter-build.yml` 的生成 workflow。适配只允许处理触发参数和本仓发布目标，不复制平台构建步骤，不重写上游平台矩阵。
 
-GitHub Actions 不会因为某个步骤下载了新的 YAML 就在同一运行中重新加载它；workflow API 也可能按默认分支登记的 workflow schema 解析输入。因此，快照必须成为 GitHub 可检出的 ref，并由快照内 wrapper 的 `push` 事件启动第二阶段构建。`dispatch-build` 只控制是否生成这个 push 触发器；该触发方式在实施阶段先用无发布的 Linux 构建验证，再接入正式同步入口。推送包含 `.github/workflows` 的快照需要具有 workflow 文件写权限的 `SNAPSHOT_TOKEN`，不能假设默认 `GITHUB_TOKEN` 足够。
+GitHub Actions 不会因为某个步骤下载了新的 YAML 就在同一运行中重新加载它；workflow API 也可能按默认分支登记的 workflow schema 解析输入。因此，快照必须成为 GitHub 可检出的 ref，并由快照内 wrapper 的 `push` 事件启动第二阶段构建。`dispatch-build` 只控制是否生成这个 push 触发器；该触发方式在实施阶段先用无发布的 Linux 构建验证，再接入正式同步入口。推送包含 `.github/workflows` 的快照需要具有 workflow 文件写权限的 `SNAPSHOT_TOKEN`，不能假设默认 `GITHUB_TOKEN` 足够；自动同步在配置该 Secret 前不会启用可发布的快照推送。
 
 ### 3.3 快照生命周期
 

@@ -47,7 +47,7 @@ inspect-source 预检：读取 Cargo 版本、vcpkg baseline、源码 SHA 和构
 
 ## 自动同步上游正式版
 
-`.github/workflows/sync-latest.yml` 每 12 小时检查一次上游 `rustdesk/rustdesk` 的最新正式 Release，并与本仓库已发布的正式 Release 比较：上游版本更高、或本仓库还没有带构建制品的正式 Release 时，自动以该上游 tag 调用 `flutter-build.yml` 完成一次完整构建并发布正式版；版本相同或本地更高时跳过，不触发构建。比较逻辑位于 `.github/actions/check-latest-release/`，只使用 Python 标准库，结果写入运行的 Summary。也可通过 **Actions → Sync Latest Upstream Stable Release → Run workflow** 手动触发一次检查。
+`.github/workflows/sync-latest.yml` 每 12 小时检查一次上游 `rustdesk/rustdesk` 的最新正式 Release，并与本仓库已发布的正式 Release 比较：上游版本更高、或本仓库还没有带构建制品的正式 Release 时，调用 `prepare-upstream-snapshot.yml` 固定上游 tag、创建唯一快照 ref，并由快照 ref 的 push 事件执行上游同 tag 构建和发布。版本相同或本地更高时跳过，不触发构建。该路径需要配置具有 workflow 文件写权限的 `SNAPSHOT_TOKEN`；没有该 Secret 时准备阶段会明确失败，不会回退到本仓复制的构建矩阵。比较逻辑位于 `.github/actions/check-latest-release/`，也可通过 **Actions → Sync Latest Upstream Stable Release → Run workflow** 手动触发一次检查。
 
 - **失败重试**：比较只把「带制品的正式 Release」视为已发布。若某次同步构建在任何制品上传前就失败（只留下预建的 Release），下个 12 小时周期会重试；若已上传制品（例如 SBOM 或部分平台包）之后失败，该版本会被视为已发布，不会自动重试，需要人工重跑该构建。
 - **并发排队**：定时同步与 `flutter-tag.yml` 的构建在**发布标签相同**时共用 `flutter-release-<tag>` 并发组、互不取消；用默认 `upload-tag`（`Latest`）的手动运行组名不同，不会被串行化。同步是否构建取决于检测时刻的结果，若排队期间人工构建已完成，同步仍可能对同一版本再跑一次构建。

@@ -54,6 +54,40 @@ on:
         default: false
         type: boolean
 
+  workflow_call:
+    inputs:
+      source-tag:
+        required: true
+        type: string
+      snapshot-ref:
+        required: true
+        type: string
+      apply-syscc-overrides:
+        required: true
+        type: boolean
+      apply-hbb-overrides:
+        required: true
+        type: boolean
+      pre-elevate-service:
+        required: false
+        default: false
+        type: boolean
+      upload-artifact:
+        required: true
+        type: boolean
+      upload-tag:
+        required: true
+        type: string
+      publish-release:
+        required: true
+        type: boolean
+      push-snapshot:
+        required: true
+        type: boolean
+      dispatch-build:
+        required: true
+        type: boolean
+
 permissions:
   contents: write
 

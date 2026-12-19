@@ -434,9 +434,12 @@ def commit_snapshot(source: Path, snapshot_ref: str) -> tuple[str, str]:
 
 
 def push_snapshot(source: Path, repository: str, snapshot_ref: str) -> None:
-    token = os.environ.get("SNAPSHOT_TOKEN", "").strip() or os.environ.get("GITHUB_TOKEN", "").strip()
+    token = os.environ.get("SNAPSHOT_TOKEN", "").strip()
     if not token:
-        raise SnapshotError("SNAPSHOT_TOKEN or GITHUB_TOKEN is required to push a snapshot")
+        raise SnapshotError(
+            "SNAPSHOT_TOKEN is required to push a snapshot containing .github/workflows; "
+            "the default GITHUB_TOKEN cannot update workflow files"
+        )
     basic_auth = base64.b64encode(f"x-access-token:{token}".encode()).decode()
     run(
         [

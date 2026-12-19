@@ -5,9 +5,9 @@ on:
     - cron: '0 */12 * * *'
   workflow_dispatch:
 
-# The reusable build workflow creates and updates the release with the caller
-# token, so a read-only workflow-level permission would silently drop the
-# publication this sync is meant to produce.
+# The snapshot preparation workflow pushes an immutable ref containing the upstream
+# source and workflow files. The push-triggered snapshot build publishes with this
+# caller's inherited secrets.
 permissions:
   contents: write
 
@@ -37,17 +37,20 @@ jobs:
     needs: [detect-upstream-release]
     if: ${{ needs.detect-upstream-release.outputs.sync == 'true' }}
     # Shares the release group with flutter-tag.yml so a build publishing the
-    # same tag queues instead of uploading the same assets twice. Manual runs
+    # The snapshot ref owns the exact upstream source and workflow files used by the build.
     # that keep the default upload-tag "Latest" use a different group.
     concurrency:
       group: flutter-release-${{ needs.detect-upstream-release.outputs.upstream-version }}
       cancel-in-progress: false
-    uses: ./.github/workflows/flutter-build.yml
+    uses: ./.github/workflows/prepare-upstream-snapshot.yml
     secrets: inherit
     with:
-      source-repository: rustdesk/rustdesk
-      source-ref: refs/tags/${{ needs.detect-upstream-release.outputs.upstream-tag }}
-      apply-syscc-patches: true
+      source-tag: ${{ needs.detect-upstream-release.outputs.upstream-tag }}
+      snapshot-ref: syscc-build/${{ needs.detect-upstream-release.outputs.upstream-version }}-${{ github.run_id }}
+      apply-syscc-overrides: true
+      apply-hbb-overrides: true
       upload-artifact: true
-      publish-release: true
       upload-tag: ${{ needs.detect-upstream-release.outputs.upstream-version }}
+      publish-release: true
+      push-snapshot: true
+      dispatch-build: true

@@ -636,27 +636,24 @@ class WorkflowContractTest < Minitest::Test
                  'without this guard every 12-hour run would rebuild and republish the version already released'
   end
 
-  def test_build_job_reuses_the_release_pipeline_with_upstream_source_and_normalized_version
+  def test_build_job_prepares_and_pushes_a_fixed_upstream_snapshot
     build = sync_jobs.fetch('build-upstream-latest')
-    assert_equal './.github/workflows/flutter-build.yml', build['uses'],
-                 'a sync must go through the existing release pipeline instead of a second, divergent one'
+    assert_equal './.github/workflows/prepare-upstream-snapshot.yml', build['uses'],
+                 'sync must prepare a snapshot instead of using the copied local build matrix'
     assert_equal 'inherit', build['secrets'],
-                 'signing keys and server configuration can only reach the build through secrets inherit'
+                 'the snapshot needs server configuration and SNAPSHOT_TOKEN through inherited secrets'
 
     forwarded = build.fetch('with')
-    assert_equal 'rustdesk/rustdesk', forwarded['source-repository']
-    assert_equal 'refs/tags/${{ needs.detect-upstream-release.outputs.upstream-tag }}', forwarded['source-ref'],
-                 'the build must checkout the upstream release tag itself, as resolved by detection'
-    assert_equal '${{ needs.detect-upstream-release.outputs.upstream-version }}', forwarded['upload-tag'],
-                 'the published tag must be the normalized version so a leading v never leaks into the release name'
-    refute_match(/upstream-tag/, forwarded['upload-tag'].to_s,
-                 'reusing the raw upstream tag as the release tag would publish vX.Y.Z under the wrong name')
-    assert_equal true, forwarded['apply-syscc-patches'],
-                 'a synced release must still carry the syscc customizations'
-    assert_equal true, forwarded['upload-artifact'],
-                 'a sync that uploads no artifacts would have nothing to publish'
-    assert_equal true, forwarded['publish-release'],
-                 'a detection-only sync leaves the gap it found open, so publishing must be on'
+    assert_equal '${{ needs.detect-upstream-release.outputs.upstream-tag }}', forwarded['source-tag']
+    assert_match(%r{^syscc-build/\$\{\{ needs\.detect-upstream-release\.outputs\.upstream-version \}\}-\$\{\{ github\.run_id \}\}$},
+                 forwarded['snapshot-ref'])
+    assert_equal true, forwarded['apply-syscc-overrides']
+    assert_equal true, forwarded['apply-hbb-overrides']
+    assert_equal true, forwarded['upload-artifact']
+    assert_equal '${{ needs.detect-upstream-release.outputs.upstream-version }}', forwarded['upload-tag']
+    assert_equal true, forwarded['publish-release']
+    assert_equal true, forwarded['push-snapshot']
+    assert_equal true, forwarded['dispatch-build']
   end
 
   def test_windows_unzip_prerequisite_and_i686_usbmmidd_extraction_contract
