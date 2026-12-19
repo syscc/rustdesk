@@ -424,16 +424,6 @@ def main() -> int:
             build_workflow, source=args.apply_syscc_overrides,
             hbb=args.apply_hbb_overrides, elevate=args.pre_elevate_service)
         (source / BUILD_WORKFLOW_PATH).write_text(adapted_build_workflow, encoding="utf-8")
-        bridge_path = source / ".github/workflows/bridge.yml"
-        if bridge_path.is_file():
-            bridge = bridge_path.read_text(encoding="utf-8")
-            bridge_path.write_text(adapt_build_workflow(
-                bridge,
-                source=args.apply_syscc_overrides,
-                hbb=args.apply_hbb_overrides,
-                elevate=args.pre_elevate_service,
-                stage_releases=False,
-            ), encoding="utf-8")
         upload_tag = args.upload_tag or args.source_tag
         generated_workflow = snapshot_workflow(
             adapted_build_workflow,
