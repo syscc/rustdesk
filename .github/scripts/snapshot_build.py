@@ -89,7 +89,7 @@ def release_paths(lines, start, end):
 
 
 def staged_step(job_name, step_index, condition, paths, matrix):
-    suffix = "-${{ matrix.job.arch }}" if matrix else ""
+    suffix = "-${{ matrix.job.arch }}${{ matrix.job.suffix }}" if matrix else ""
     return (
         "      - name: Stage release files\n"
         f"        if: {condition}\n"
