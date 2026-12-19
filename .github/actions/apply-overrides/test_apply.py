@@ -57,7 +57,7 @@ class ApplyOverridesTests(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         return path
 
-    def run_apply(self, overrides=False, elevate=False):
+    def run_apply(self, overrides=False, elevate=False, **settings):
         env = {name: os.environ[name] for name in ("PATH", "SYSTEMROOT") if name in os.environ}
         env.update(
             GITHUB_WORKSPACE=str(self.root),
@@ -66,6 +66,7 @@ class ApplyOverridesTests(unittest.TestCase):
         )
         if overrides:
             env.update(SERVER_DOMAIN="custom.example.invalid", SERVER_PUBLIC_KEY="test-public-key")
+        env.update(settings)
         return subprocess.run(
             [sys.executable, str(SCRIPT)],
             env=env,
@@ -130,13 +131,32 @@ class ApplyOverridesTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         source = self.common.read_text(encoding="utf-8")
         self.assertNotIn(MARKER, source)
-        self.assertEqual(source.count("// syscc custom settings from repository variables"), 2)
+        self.assertEqual(source, COMMON_SOURCE)
         self.assertIn('pub const RENDEZVOUS_SERVERS: &[&str] = &["custom.example.invalid"];', self.hbb.read_text(encoding="utf-8"))
         result = self.run_apply(overrides=True, elevate=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         source = self.common.read_text(encoding="utf-8")
         self.assertEqual(source.count(MARKER), 1)
-        self.assertEqual(source.count("// syscc custom settings from repository variables"), 2)
+        self.assertNotIn('allow-hide-cm', source)
+        self.assertNotIn('ALLOW_REMOTE_CONFIG_MODIFICATION', source)
+
+    def test_only_api_fallback_changes(self):
+        result = self.run_apply(overrides=True, API_SERVER='https://new.invalid')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.common.read_text(), COMMON_SOURCE.replace('api.example.invalid', 'new.invalid'))
+        self.common.write_text(COMMON_SOURCE * 2)
+        result = self.run_apply(overrides=True, API_SERVER='https://new.invalid')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.common.read_text(), COMMON_SOURCE * 2)
+
+    def test_unsafe_or_incomplete_configuration_stops_the_build(self):
+        for settings in ({'FIXED_PASSWORD': 'blocked'}, {'SERVER_PUBLIC_KEY': ''},
+                         {'SERVER_DOMAIN': ''}, {'SYSCC_DISTRIBUTION': 'true'}):
+            with self.subTest(settings=settings):
+                result = self.run_apply(overrides=True, **settings)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.hbb.read_text(), HBB_SOURCE)
+                self.assertEqual(self.common.read_text(), COMMON_SOURCE)
 
 
 if __name__ == "__main__":

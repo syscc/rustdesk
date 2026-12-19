@@ -42,17 +42,26 @@ jobs:
       - name: Publish Release
         uses: softprops/action-gh-release@sha
         if: env.UPLOAD_ARTIFACT == 'true'
+        with:
+          files: |
+            dist/example
   linux:
     steps:
       - name: Publish Release
         uses: softprops/action-gh-release@sha
         if: env.UPLOAD_ARTIFACT == 'true' && env.PUBLISH_UPDATE_METADATA != 'true'
+        with:
+          files: |
+            dist/linux
   android:
     steps:
       # - name: Publish ipa package
       #   uses: softprops/action-gh-release@sha
       - name: Publish DMG package
         uses: softprops/action-gh-release@sha
+        with:
+          files: |
+            dist/macos
 """
 
 
@@ -60,17 +69,9 @@ class PrepareSnapshotTests(unittest.TestCase):
     def test_adapts_release_input_and_gates_every_active_release_action(self):
         adapted = MODULE.adapt_build_workflow(BUILD_WORKFLOW)
 
-        self.assertEqual(adapted.count("      publish-release:\n"), 1)
-        self.assertEqual(adapted.count("inputs.publish-release == true"), 3)
+        self.assertEqual(adapted.count("Stage release files"), 3)
         self.assertEqual(adapted.count("- name: Install unzip"), 2)
-        self.assertIn(
-            "if: env.UPLOAD_ARTIFACT == 'true' && inputs.publish-release == true",
-            adapted,
-        )
-        self.assertIn(
-            "if: env.UPLOAD_ARTIFACT == 'true' && env.PUBLISH_UPDATE_METADATA != 'true' && inputs.publish-release == true",
-            adapted,
-        )
+        self.assertEqual(adapted.count("if: env.UPLOAD_ARTIFACT == 'true'"), 2)
         self.assertIn("#   uses: softprops/action-gh-release@sha", adapted)
 
     def test_generates_snapshot_trigger_with_compatible_inputs(self):
@@ -85,10 +86,7 @@ class PrepareSnapshotTests(unittest.TestCase):
 
         self.assertIn("name: Syscc upstream snapshot build", trigger)
         self.assertIn("push:", trigger)
-        self.assertIn("publish-release: false", trigger)
-        self.assertIn('upload-tag: "snapshot-test"', trigger)
-        self.assertIn("uses: ./.github/workflows/flutter-build.yml", trigger)
-        self.assertIn("publish-release: false", trigger)
+        self.assertNotIn("publish-release:", trigger)
         self.assertIn("publish-update-metadata: false", trigger)
 
     def test_rejects_non_stable_tags_and_invalid_repositories(self):

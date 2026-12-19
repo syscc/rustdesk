@@ -1,6 +1,6 @@
 # RustDesk：基于上游 tag 构建快照的方案
 
-状态：已选择方案 3，方案已定稿，第一阶段已实施，自动同步入口已切换为快照流程。已完成本地和 GitHub 快照验证；尚未在配置 `SNAPSHOT_TOKEN` 后运行新的自动同步快照发布。原有完整构建 workflow 暂时保留作为回退基线。
+状态：方案 3 已实施并接入自动同步入口。快照生成、配置改写、子模块物化、artifact 暂存和完整性验收已完成本地验证；正式 GitHub 发布还需在 `SNAPSHOT_TOKEN` 配置后运行一次真实矩阵。原有完整构建 workflow 暂时保留作为回退基线。
 
 ## 一、目标与最终形态
 
@@ -11,7 +11,7 @@
 - 上游正式版本检查和手动构建入口；
 - 构建快照的创建、固定、调度和生命周期管理；
 - 快照级构建兼容补丁的白名单和元数据记录，例如当前 runner 缺少 `unzip` 时只在 Windows job 前安装该工具；
-- 明确白名单内的参数改写器，包括 `SERVER_DOMAIN`、`SERVER_PUBLIC_KEY`、`API_SERVER`、`FIXED_PASSWORD` 和 Windows 便携服务提权默认值；其中 `FIXED_PASSWORD` 只有在解决公开客户端泄露共享口令的问题后，才可进入正式构建结果；
+- 明确白名单内的参数改写器，包括 `SERVER_DOMAIN`、`SERVER_PUBLIC_KEY`、`API_SERVER` 和 Windows 便携服务提权默认值；`FIXED_PASSWORD` 在公开分发链中始终阻断，直到另行完成受管凭据方案；
 - 本仓库 Release 的发布约束、并发控制和验收；
 - 与上述逻辑对应的最小测试和说明。
 
@@ -75,11 +75,11 @@ syscc-build/<upstream-version>-<github-run-id>
 - 指定上游 tag 的完整源码；
 - 对应 tag 的完整构建文件；
 - 本次允许的源码改写结果；
-- 一个最小的本地构建触发入口，用于把固定的 Release tag、制品开关和发布开关传给上游 `flutter-build.yml`。
+- 一个最小的本地构建触发入口，用于把固定的 Release tag 和制品开关传给上游 `flutter-build.yml`；发布由完整性验收 job 负责。
 
-快照中的构建入口可以是对上游 `flutter-tag.yml` 的最小适配，或一个只负责调用快照内 `flutter-build.yml` 的生成 workflow。适配只允许处理触发参数和本仓发布目标，不复制平台构建步骤，不重写上游平台矩阵。
+快照中的构建入口调用快照内 `flutter-build.yml`。适配只把原 Release 上传步骤改成 Actions artifact 暂存，并在验收 job 中检查完整文件清单、生成 SHA-256 清单后发布；不重写上游平台矩阵、编译命令和打包流程。
 
-GitHub Actions 不会因为某个步骤下载了新的 YAML 就在同一运行中重新加载它；workflow API 也可能按默认分支登记的 workflow schema 解析输入。因此，快照必须成为 GitHub 可检出的 ref，并由快照内 wrapper 的 `push` 事件启动第二阶段构建。`dispatch-build` 只控制是否生成这个 push 触发器；该触发方式在实施阶段先用无发布的 Linux 构建验证，再接入正式同步入口。推送包含 `.github/workflows` 的快照需要具有 workflow 文件写权限的 `SNAPSHOT_TOKEN`，不能假设默认 `GITHUB_TOKEN` 足够；自动同步在配置该 Secret 前不会启用可发布的快照推送。
+GitHub Actions 不会因为某个步骤下载了新的 YAML 就在同一运行中重新加载它；workflow API 也可能按默认分支登记的 workflow schema 解析输入。因此，快照必须成为 GitHub 可检出的 ref，并由快照内 wrapper 的 `push` 事件启动第二阶段构建。构建先上传 artifact，验收 job 确认 27 类约定制品齐全后才发布 Release。推送包含 `.github/workflows` 的快照需要具有 workflow 文件写权限的 `SNAPSHOT_TOKEN`，不能假设默认 `GITHUB_TOKEN` 足够。
 
 ### 3.3 快照生命周期
 
@@ -107,7 +107,7 @@ GitHub Actions 不会因为某个步骤下载了新的 YAML 就在同一运行�
 | `SERVER_DOMAIN` | `libs/hbb_common/src/config.rs` 的 `RENDEZVOUS_SERVERS` | 旧改写启用时为空则失败；关闭时保留上游。只改内置后备列表，不改用户已有的 `custom-rendezvous-server`，不另设中继地址。使用非真实测试域名比对唯一声明和优先级，不连接该域名。 |
 | `SERVER_PUBLIC_KEY` | 同文件的 `RS_PUB_KEY` | 与服务器域名配套；空值时失败；只使用公钥，不使用私钥。用公开测试公钥比较改写前后的指纹，并确认显式 key 仍具有更高优先级。 |
 | `API_SERVER` | `src/common.rs` 的 `get_api_server_` 后备值 | 可选；为空时保持上游默认。确认显式 API、Windows 文件名配置和自定义会合地址推导的优先级不被覆盖。不向真实 API 登录或发请求。 |
-| `FIXED_PASSWORD` | `src/common.rs` 的启动配置硬设置（写入固定密码及 `verification-method`） | 构建时预配置需求；只有在完成受管部署、独立凭据、授权和撤销方案后才允许启用。不得把真实共享密码写入公开 Release、公开构建快照、日志或测试产物；正式验收必须证明未获准设备不能仅凭公开客户端取得该凭据。 |
+| `FIXED_PASSWORD` | 当前不进入分发构建 | 改写器和快照 workflow 都会拒绝该值；只有另行完成受管凭据、独立凭据、授权和撤销方案后才能重新设计。不得把真实共享密码写入公开 Release、公开构建快照、日志或测试产物。 |
 | `PRE_ELEVATE_SERVICE` | Windows 便携服务启动默认值 | 可选布尔值，只作用于 Windows 便携版；`true` 只请求 UAC，不绕过 UAC，也不外推到安装版或其他平台。 |
 
 ### 4.2 子模块约束
@@ -124,7 +124,7 @@ GitHub Actions 不会因为某个步骤下载了新的 YAML 就在同一运行�
 
 ### 4.3 固定密码的安全边界
 
-`FIXED_PASSWORD` 是已提出的构建时预配置需求，但不能把同一个共享密码写入公开 Release 或公开构建快照。持有客户端的人可能提取该值。
+`FIXED_PASSWORD` 曾是构建时预配置需求，但当前公开分发链明确禁用。持有客户端的人可能提取嵌入值，因此不能把同一个共享密码写入公开 Release 或公开构建快照。
 
 在确定受管部署、独立凭据、授权和撤销边界前，不把真实 `FIXED_PASSWORD` 写入源码、日志、快照或测试产物。实现该需求前必须单独完成安全方案和成品验证；不能把“客户端免手填”当作允许公开分发共享秘密。
 
@@ -155,7 +155,7 @@ GitHub Actions 不会因为某个步骤下载了新的 YAML 就在同一运行�
 4. 生成唯一快照 ref；
 5. 从快照 ref 触发构建；
 6. 只运行 Linux x86_64 DEB 或等价的单一低成本目标；
-7. 只上传 Actions artifact，不创建正式 Release。
+7. 只上传 Actions artifact，由独立验收 job 在制品齐套后创建正式 Release。
 
 验收重点是：快照中的源码、workflow、action、补丁和脚本确实来自同一个上游 commit，第二阶段构建能找到所有相对路径，并且改写结果进入实际编译输入。
 
@@ -170,7 +170,7 @@ GitHub Actions 不会因为某个步骤下载了新的 YAML 就在同一运行�
 - 签名、公证、SBOM 和 artifact 步骤仍按上游 tag 工作；
 - 失败、取消、重试和并发行为不会误删其他构建结果。
 
-### 阶段 3：本仓 Release 验证
+### 阶段 3：本仓 Release 验证（实现完成，待真实矩阵运行）
 
 使用非敏感配置和单独测试版本验证：
 
@@ -180,7 +180,7 @@ GitHub Actions 不会因为某个步骤下载了新的 YAML 就在同一运行�
 - 部分失败不会被自动判断为已完成；
 - 成功和失败快照的保留、清理策略符合预期。
 
-### 阶段 4：切换正式入口
+### 阶段 4：切换正式入口（入口已切换，旧链待清理）
 
 确认阶段 1～3 通过后，再将 `sync-latest.yml` 和手动入口切换到快照流程，最后删除本仓复制的构建链：
 

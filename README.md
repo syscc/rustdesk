@@ -7,7 +7,7 @@
 [![本仓库最新发布](https://img.shields.io/github/release/syscc/rustdesk.svg?label=syscc%2Frustdesk)](https://github.com/syscc/rustdesk/releases) [![上游最新发布](https://img.shields.io/github/release/rustdesk/rustdesk.svg?label=rustdesk%2Frustdesk)](https://github.com/rustdesk/rustdesk/releases)
 
 本仓库用于构建 [rustdesk/rustdesk](https://github.com/rustdesk/rustdesk)，不在 `main` 中维护独立的 RustDesk 业务源码。
-构建时直接从 [rustdesk/rustdesk](https://github.com/rustdesk/rustdesk) 的 `master` 或指定 tag checkout 源码，然后使用本仓库的工作流和替换脚本完成构建。
+正式构建先固定上游稳定 tag 和 commit，生成包含源码、workflow、actions、patches、scripts 及物化子模块的临时快照，再从快照 ref 执行上游构建。
 
 ## 分支职责
 
@@ -42,14 +42,14 @@ inspect-source 预检：读取 Cargo 版本、vcpkg baseline、源码 SHA 和构
 
 当前正在实施方案 3：`.github/workflows/prepare-upstream-snapshot.yml` 是第一阶段实验入口。它按指定的上游稳定 tag 创建本地构建快照，保留上游源码、workflow、actions、patches 和构建脚本，并生成快照内的触发入口。默认只在 runner 临时目录准备快照，不 push 快照 ref，也不触发构建；只有显式开启对应输入后才会执行远端写入或调度。启用 `dispatch-build` 时，快照入口使用 `push` 事件自启动，避免 GitHub API 按默认分支加载错误的 workflow。
 
-快照改写器位于 `.github/scripts/prepare-upstream-snapshot.py`。它会固定上游 commit、验证构建 workflow、为上游 Release 步骤增加 `publish-release` 门控、生成快照元数据，并调用 `.github/actions/apply-overrides/apply.py`。`FIXED_PASSWORD` 在公开快照路径中被主动阻断，直到受管凭据方案完成。推送包含 `.github/workflows` 的快照需要配置 `SNAPSHOT_TOKEN`（具有 workflow 文件写权限的 PAT 或 GitHub App token）；默认 `GITHUB_TOKEN` 只能用于普通内容写入。现有 `flutter-build.yml` 和正式入口暂时保留，作为迁移期间的基线。
+快照改写器位于 `.github/scripts/prepare-upstream-snapshot.py`。它会固定上游 commit、改写每个发布步骤为 Actions artifact 暂存、在所有独立 checkout 后注入白名单配置、物化 `libs/hbb_common`、生成快照元数据，并调用 `.syscc/verify-release.py` 在制品齐套且校验和生成后才发布 Release。`FIXED_PASSWORD` 在公开快照和正式分发中被主动阻断。推送包含 `.github/workflows` 的快照需要配置 `SNAPSHOT_TOKEN`（具有 workflow 文件写权限的 PAT 或 GitHub App token）；默认 `GITHUB_TOKEN` 只能用于普通内容写入。现有完整构建 workflow 暂时保留，作为迁移期间的回退基线。
 当前已记录一个 runner 兼容补丁：上游 1.5.5 的 Windows job 依赖 `unzip`，而当前 Windows runner 镜像可能未提供该命令；快照器只在两个 Windows job 开始处安装 `unzip`，不改上游编译命令。Android 依赖下载收到 HTTP 429 时应重跑构建，不把外部限流伪装成代码修复。
 
 ## 自动同步上游正式版
 
 `.github/workflows/sync-latest.yml` 每 12 小时检查一次上游 `rustdesk/rustdesk` 的最新正式 Release，并与本仓库已发布的正式 Release 比较：上游版本更高、或本仓库还没有带构建制品的正式 Release 时，调用 `prepare-upstream-snapshot.yml` 固定上游 tag、创建唯一快照 ref，并由快照 ref 的 push 事件执行上游同 tag 构建和发布。版本相同或本地更高时跳过，不触发构建。该路径需要配置具有 workflow 文件写权限的 `SNAPSHOT_TOKEN`；没有该 Secret 时准备阶段会明确失败，不会回退到本仓复制的构建矩阵。比较逻辑位于 `.github/actions/check-latest-release/`，也可通过 **Actions → Sync Latest Upstream Stable Release → Run workflow** 手动触发一次检查。
 
-- **失败重试**：比较只把「带制品的正式 Release」视为已发布。若某次同步构建在任何制品上传前就失败（只留下预建的 Release），下个 12 小时周期会重试；若已上传制品（例如 SBOM 或部分平台包）之后失败，该版本会被视为已发布，不会自动重试，需要人工重跑该构建。
+- **失败重试**：构建阶段只上传 Actions artifact，不直接写 Release；只有 `.syscc/verify-release.py` 确认约定的 27 类安装包、SBOM 和 SHA-256 清单齐全后才发布正式 Release。任一平台失败或制品缺失都会阻止发布，保留快照供人工重跑。
 - **并发排队**：定时同步与 `flutter-tag.yml` 的构建在**发布标签相同**时共用 `flutter-release-<tag>` 并发组、互不取消；用默认 `upload-tag`（`Latest`）的手动运行组名不同，不会被串行化。同步是否构建取决于检测时刻的结果，若排队期间人工构建已完成，同步仍可能对同一版本再跑一次构建。
 - **版本解析假设**：上游正式 Release 的 tag 必须是 `X.Y.Z` 或 `vX.Y.Z`；其它形状（如带日期或后缀）会直接报错终止，不会误触发构建。
 - **本地 Release 上限**：比较只读取本仓库前 100 个 Release，当前数量远低于该上限，不影响判定。
@@ -61,7 +61,7 @@ inspect-source 预检：读取 Cargo 版本、vcpkg baseline、源码 SHA 和构
 - `inspect-source` 预检从该 checkout 的 `Cargo.toml` 读取版本，并从 `vcpkg.json` 读取 vcpkg baseline；工作流不再固定版本号。
 - 预检得到的源码 SHA 会传给所有平台，确保同一次构建使用同一份源码。
 - 旧 tag 如果没有 DRM 或 MSI template 能力，只跳过对应变体；普通 MSI 构建不受影响。
-- `upload-artifact=true` 且 `publish-release=false` 会执行完整打包并上传 Actions 制品，但不会写入 Release；两个选项都为 `true` 时保持正常发布行为。
+- 保留的本地回退入口支持 `upload-artifact=true` 与 `publish-release=false` 的完整打包验证；自动同步快照入口始终先上传 Actions artifact，再由独立验收 job 在制品齐全后发布 Release。
 
 ## 仓库 Secrets 配置
 
@@ -71,13 +71,13 @@ inspect-source 预检：读取 Cargo 版本、vcpkg baseline、源码 SHA 和构
 | --- | --- | --- |
 | `SERVER_DOMAIN` | 是 | `hbbs`（ID 服务器）：填写域名，供客户端注册自己的 ID、查找对端并协商直连。 |
 | `SERVER_PUBLIC_KEY` | 是 | `hbbs`（ID 服务器）的公钥：填写服务器上 `id_ed25519.pub` 的内容，用于验证服务器身份。 |
-| `FIXED_PASSWORD` | 否 | 被控端访问密码：设置后仅使用此固定密码验证；留空则不预设固定密码。 |
+| `FIXED_PASSWORD` | 禁用 | 公开客户端不能嵌入共享固定密码；该 Secret 必须留空，直到完成受管凭据、授权和撤销方案。 |
 | `API_SERVER` | 否 | API 服务器：填写含 `https://` 或 `http://` 的完整地址，供账号登录等功能使用；留空沿用上游默认地址。 |
 | `PRE_ELEVATE_SERVICE` | 否 | Windows 便携服务：设为 `true` 时，便携版启动会请求管理员授权（UAC）；留空或设为 `false` 不启用此默认行为。 |
 
 `hbbr`（中继服务器）在两端无法直连时转发会话流量。这五个构建变量都不单独指定 `hbbr` 地址；需要指定时，可由 `hbbs` 下发中继地址，或在客户端网络设置中填写「中继服务器」。
 
-这些值通过 Repository secrets 传入构建流程，不会写入 `main` 源码；固定密码会写入最终客户端，请仅在确有需要时配置。
+这些值通过 Repository secrets 传入构建流程，不会写入 `main` 源码；`FIXED_PASSWORD` 会被构建流程拒绝，不会进入公开快照或 Release。
 
 签名与公证相关的 secrets（`ANDROID_SIGNING_KEY`、`MACOS_P12_BASE64`、`SIGN_BASE_URL`、`SIGN_SECRET_KEY` 等）为可选：未配置时工作流会跳过对应签名步骤，仍可完成构建；Android 的签名 APK 制品仅在配置 `ANDROID_SIGNING_KEY` 时上传。
 

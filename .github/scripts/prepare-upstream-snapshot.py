@@ -16,6 +16,10 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from snapshot_build import adapt, wrapper
+
 
 TAG_PATTERN = re.compile(r"^v?\d+\.\d+\.\d+$")
 REPOSITORY_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -24,8 +28,6 @@ REQUIRED_BUILD_INPUTS = ("upload-artifact", "upload-tag")
 WORKFLOW_PATH = Path(".github/workflows/flutter-tag.yml")
 BUILD_WORKFLOW_PATH = Path(".github/workflows/flutter-build.yml")
 METADATA_PATH = Path(".syscc/upstream-snapshot.json")
-RELEASE_ACTION_PATTERN = re.compile(r"^\s*uses:\s+softprops/action-gh-release@")
-IF_PATTERN = re.compile(r"^(\s*)if:\s*(.+?)(\r?\n)?$")
 
 
 class SnapshotError(RuntimeError):
@@ -167,71 +169,11 @@ def inject_windows_unzip_step(build_workflow: str) -> str:
     return "".join(lines)
 
 
-def adapt_build_workflow(build_workflow: str) -> str:
-    """Add the release gate and current Windows runner compatibility needed by the snapshot."""
-    build_workflow = inject_windows_unzip_step(build_workflow)
-    if "      publish-release:" not in build_workflow:
-        match = re.search(r"(?m)^      upload-tag:\n(?:^        .*\n)*", build_workflow)
-        if match is None:
-            raise SnapshotError("Could not locate upload-tag in upstream flutter-build.yml")
-        release_input = (
-            "      publish-release:\n"
-            "        type: boolean\n"
-            "        default: true\n"
-        )
-        build_workflow = build_workflow[: match.end()] + release_input + build_workflow[match.end() :]
-
-    lines = build_workflow.splitlines(keepends=True)
-    release_indices = [
-        index
-        for index, line in enumerate(lines)
-        if RELEASE_ACTION_PATTERN.match(line)
-    ]
-    if not release_indices:
-        raise SnapshotError("No active Release action found in upstream flutter-build.yml")
-
-    gated = 0
-    for action_index in reversed(release_indices):
-        action_indent = len(lines[action_index]) - len(lines[action_index].lstrip())
-        condition_index: int | None = None
-        for index in range(action_index - 1, -1, -1):
-            candidate = lines[index]
-            if candidate.strip() == "":
-                continue
-            candidate_indent = len(candidate) - len(candidate.lstrip())
-            if candidate_indent < action_indent:
-                break
-            match = IF_PATTERN.match(candidate)
-            if match and len(match.group(1)) == action_indent:
-                condition_index = index
-                break
-        if condition_index is None:
-            for index in range(action_index + 1, len(lines)):
-                candidate = lines[index]
-                if candidate.strip() == "":
-                    continue
-                candidate_indent = len(candidate) - len(candidate.lstrip())
-                if candidate_indent < action_indent:
-                    break
-                match = IF_PATTERN.match(candidate)
-                if match and len(match.group(1)) == action_indent:
-                    condition_index = index
-                    break
-        if condition_index is None:
-            lines.insert(action_index, " " * action_indent + "if: inputs.publish-release == true\n")
-        else:
-            condition = IF_PATTERN.match(lines[condition_index])
-            assert condition is not None
-            if "inputs.publish-release" not in condition.group(2):
-                ending = condition.group(3) or "\n"
-                lines[condition_index] = (
-                    f"{condition.group(1)}if: {condition.group(2)} && "
-                    f"inputs.publish-release == true{ending}"
-                )
-        gated += 1
-    if gated != len(release_indices):
-        raise SnapshotError("Could not gate every upstream Release action")
-    return "".join(lines)
+def adapt_build_workflow(build_workflow: str, **configuration: bool) -> str:
+    stage_releases = configuration.pop("stage_releases", True)
+    if stage_releases:
+        build_workflow = inject_windows_unzip_step(build_workflow)
+    return adapt(build_workflow, stage_releases=stage_releases, **configuration)[0]
 
 
 def snapshot_workflow(
@@ -241,39 +183,15 @@ def snapshot_workflow(
     upload_artifact: bool,
     upload_tag: str,
     publish_release: bool,
+    source: bool = False,
+    hbb: bool = False,
+    elevate: bool = False,
 ) -> str:
     inputs = workflow_call_inputs(build_workflow)
-    missing = [name for name in REQUIRED_BUILD_INPUTS if name not in inputs]
-    if missing:
-        raise SnapshotError(
-            "Upstream flutter-build.yml is missing supported inputs: " + ", ".join(missing)
-        )
-
-    publish_metadata = ""
-    if "publish-update-metadata" in inputs:
-        publish_metadata = "      publish-update-metadata: false\n"
-    push_trigger = ""
-    if trigger_on_push:
-        push_trigger = "  push:\n    branches:\n      - 'syscc-build/**'\n"
-
-    return f'''name: Syscc upstream snapshot build
-run-name: RustDesk upstream snapshot build
-
-on:
-{push_trigger}  workflow_dispatch:
-
-permissions:
-  contents: write
-
-jobs:
-  run-upstream-build:
-    uses: ./.github/workflows/flutter-build.yml
-    secrets: inherit
-    with:
-      upload-artifact: {str(upload_artifact).lower()}
-      upload-tag: {json.dumps(upload_tag)}
-      publish-release: {str(publish_release).lower()}
-{publish_metadata}'''
+    if not set(REQUIRED_BUILD_INPUTS + ("publish-update-metadata",)).issubset(inputs):
+        raise SnapshotError("Upstream build workflow inputs have changed")
+    return wrapper(push=trigger_on_push, upload=upload_artifact, tag=upload_tag,
+                   publish=publish_release, source=source, hbb=hbb, elevate=elevate)
 
 
 def submodule_status(source: Path) -> list[dict[str, Any]]:
@@ -355,30 +273,21 @@ def apply_overrides(
     apply_hbb_overrides: bool,
     pre_elevate_service: bool,
 ) -> None:
-    if apply_syscc_overrides and os.environ.get("FIXED_PASSWORD", "").strip():
-        raise SnapshotError(
-            "FIXED_PASSWORD cannot be embedded in a public snapshot; "
-            "complete the managed-credential design before enabling it"
-        )
+    if os.environ.get("FIXED_PASSWORD", "").strip():
+        raise SnapshotError("FIXED_PASSWORD cannot be embedded in a public snapshot")
     environment = os.environ.copy()
     environment.update(
-        {
-            "GITHUB_WORKSPACE": str(source),
-            "SYSCC_SOURCE_ROOT": str(source),
-            "APPLY_SYSCC_OVERRIDES": "true" if apply_syscc_overrides else "false",
-            "APPLY_HBB_CONFIG_OVERRIDES": "true" if apply_hbb_overrides else "false",
-            "PRE_ELEVATE_SERVICE": "true" if pre_elevate_service else "false",
-        }
+        GITHUB_WORKSPACE=str(source),
+        SYSCC_SOURCE_ROOT=str(source),
+        APPLY_SYSCC_OVERRIDES="true" if apply_syscc_overrides else "false",
+        APPLY_HBB_CONFIG_OVERRIDES="true" if apply_hbb_overrides else "false",
+        PRE_ELEVATE_SERVICE="true" if pre_elevate_service else "false",
     )
     result = subprocess.run(
-        [sys.executable, str(override_script)],
-        cwd=source,
-        env=environment,
-        check=False,
-        text=True,
-        capture_output=True,
+        [sys.executable, str(override_script)], cwd=source, env=environment,
+        check=False, text=True, capture_output=True,
     )
-    if result.returncode != 0:
+    if result.returncode:
         detail = result.stderr.strip() or result.stdout.strip()
         raise SnapshotError(f"Source override failed: {detail[-4000:]}")
 
@@ -440,21 +349,17 @@ def push_snapshot(source: Path, repository: str, snapshot_ref: str) -> None:
             "SNAPSHOT_TOKEN is required to push a snapshot containing .github/workflows; "
             "the default GITHUB_TOKEN cannot update workflow files"
         )
-    basic_auth = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-    run(
-        [
-            "git",
-            "-c",
-            "credential.helper=",
-            "-c",
-            f"http.extraheader=AUTHORIZATION: basic {basic_auth}",
-            "push",
-            "--no-thin",
-            repository_url(repository),
-            f"HEAD:refs/heads/{snapshot_ref}",
-        ],
-        cwd=source,
+    environment = os.environ.copy()
+    environment.update(
+        GIT_CONFIG_COUNT="2",
+        GIT_CONFIG_KEY_0="credential.helper",
+        GIT_CONFIG_VALUE_0="",
+        GIT_CONFIG_KEY_1="http.https://github.com/.extraheader",
+        GIT_CONFIG_VALUE_1="AUTHORIZATION: basic " + base64.b64encode(
+            f"x-access-token:{token}".encode()).decode(),
     )
+    run(["git", "push", "--no-thin", repository_url(repository),
+         f"HEAD:refs/heads/{snapshot_ref}"], cwd=source, env=environment)
 
 
 def write_output(values: dict[str, str]) -> None:
@@ -494,14 +399,18 @@ def main() -> int:
         raise SnapshotError(f"Missing override script: {args.override_script}")
     if args.dispatch and not args.push:
         raise SnapshotError("--dispatch requires --push")
+    if args.publish_release and not args.upload_artifact:
+        raise SnapshotError("Publishing requires complete uploaded artifacts")
+    validate_tag(args.upload_tag or args.source_tag)
+    if os.environ.get("FIXED_PASSWORD", "").strip():
+        raise SnapshotError("FIXED_PASSWORD is disabled for distributable snapshots")
 
     expected_sha = resolve_tag(args.source_repository, args.source_tag)
     temporary_directory: tempfile.TemporaryDirectory[str] | None = None
     if args.work_directory:
         source = args.work_directory.resolve()
         if source.exists():
-            shutil.rmtree(source)
-        source.mkdir(parents=True)
+            raise SnapshotError("Work directory must not already exist")
     else:
         temporary_directory = tempfile.TemporaryDirectory(prefix="rustdesk-upstream-")
         source = Path(temporary_directory.name) / "source"
@@ -511,8 +420,20 @@ def main() -> int:
         if not (source / BUILD_WORKFLOW_PATH).is_file():
             raise SnapshotError(f"Missing upstream build workflow: {BUILD_WORKFLOW_PATH}")
         build_workflow = (source / BUILD_WORKFLOW_PATH).read_text(encoding="utf-8")
-        adapted_build_workflow = adapt_build_workflow(build_workflow)
+        adapted_build_workflow = adapt_build_workflow(
+            build_workflow, source=args.apply_syscc_overrides,
+            hbb=args.apply_hbb_overrides, elevate=args.pre_elevate_service)
         (source / BUILD_WORKFLOW_PATH).write_text(adapted_build_workflow, encoding="utf-8")
+        bridge_path = source / ".github/workflows/bridge.yml"
+        if bridge_path.is_file():
+            bridge = bridge_path.read_text(encoding="utf-8")
+            bridge_path.write_text(adapt_build_workflow(
+                bridge,
+                source=args.apply_syscc_overrides,
+                hbb=args.apply_hbb_overrides,
+                elevate=args.pre_elevate_service,
+                stage_releases=False,
+            ), encoding="utf-8")
         upload_tag = args.upload_tag or args.source_tag
         generated_workflow = snapshot_workflow(
             adapted_build_workflow,
@@ -520,9 +441,11 @@ def main() -> int:
             upload_artifact=args.upload_artifact,
             upload_tag=upload_tag,
             publish_release=args.publish_release,
+            source=args.apply_syscc_overrides,
+            hbb=args.apply_hbb_overrides,
+            elevate=args.pre_elevate_service,
         )
         (source / WORKFLOW_PATH).write_text(generated_workflow, encoding="utf-8")
-        source_submodules = submodule_status(source)
         apply_overrides(
             source,
             args.override_script.resolve(),
@@ -530,7 +453,12 @@ def main() -> int:
             apply_hbb_overrides=args.apply_hbb_overrides,
             pre_elevate_service=args.pre_elevate_service,
         )
+        source_submodules = submodule_status(source)
         materialized_submodules: list[str] = []
+        helpers = source / ".syscc"
+        helpers.mkdir(exist_ok=True)
+        shutil.copyfile(args.override_script, helpers / "apply.py")
+        shutil.copyfile(Path(__file__).with_name("verify-release.py"), helpers / "verify-release.py")
         if args.apply_hbb_overrides:
             materialize_submodule(source, "libs/hbb_common")
             materialized_submodules.append("libs/hbb_common")
@@ -544,7 +472,7 @@ def main() -> int:
             override_script=args.override_script.resolve(),
             source_submodules=source_submodules,
             materialized_submodules=materialized_submodules,
-            compatibility_patches=["windows-unzip"],
+            compatibility_patches=["windows-unzip", "runtime-configuration", "staged-release-files"],
         )
         base_sha, final_sha = commit_snapshot(source, args.snapshot_ref)
         if args.push:
@@ -575,6 +503,6 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except SnapshotError as error:
+    except (SnapshotError, ValueError) as error:
         print(f"::error::{error}", file=sys.stderr)
         raise SystemExit(1)

@@ -4,12 +4,12 @@
 import os
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 ROOT = Path(os.environ.get("SYSCC_SOURCE_ROOT", os.environ.get("GITHUB_WORKSPACE", Path.cwd()))).resolve()
 SRC_PATH = ROOT / "src/common.rs"
 HBB_CONFIG_PATH = ROOT / "libs/hbb_common/src/config.rs"
-CUSTOM_SETTINGS_MARKER = "// syscc custom settings from repository variables"
 PRE_ELEVATE_SERVICE_MARKER = "// syscc pre-elevate-service default"
 
 
@@ -57,48 +57,13 @@ def replace_regex_once(
     return text[: match.start()] + replacement + text[match.end() :]
 
 
-def custom_settings_block(indent: str, fixed_password: str) -> str:
-    lines = [f"{indent}{CUSTOM_SETTINGS_MARKER}"]
-    if fixed_password:
-        lines.extend(
-            [
-                f"{indent}// Set fixed password",
-                f"{indent}{{",
-                f"{indent}    let mut hard_settings = config::HARD_SETTINGS.write().unwrap();",
-                f'{indent}    hard_settings.insert("password".to_string(), {fixed_password}.to_string());',
-                f"{indent}    // 同时设置验证方法为只使用固定密码",
-                f'{indent}    hard_settings.insert("verification-method".to_string(), "use-permanent-password".to_string());',
-                f"{indent}}}",
-            ]
-        )
-    lines.extend(
-        [
-            f"{indent}// Ensure remote configuration modification is enabled by default",
-            f"{indent}{{",
-            f"{indent}    let mut defaults = config::DEFAULT_SETTINGS.write().unwrap();",
-            f"{indent}    defaults",
-            f"{indent}        .entry(keys::OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION.to_string())",
-            f'{indent}        .or_insert("Y".to_string());',
-            f"{indent}}}",
-            f"{indent}// Enable hiding connection management window by default",
-            f"{indent}{{",
-            f"{indent}    let mut defaults = config::DEFAULT_SETTINGS.write().unwrap();",
-            f"{indent}    defaults",
-            f'{indent}        .entry("allow-hide-cm".to_string())',
-            f'{indent}        .or_insert("Y".to_string());',
-            f"{indent}}}",
-        ]
-    )
-    return "\n".join(lines) + "\n"
-
-
 def replace_api_server(source: str, api_server: str) -> str:
     if not api_server:
         return source
 
-    function_start = source.find("fn get_api_server_(")
-    if function_start < 0:
-        raise RuntimeError("Could not find the upstream API server function")
+    if source.count("fn get_api_server_(") != 1:
+        raise RuntimeError("Expected exactly one upstream API server function")
+    function_start = source.index("fn get_api_server_(")
     function_end = source.find("\n}\n", function_start)
     if function_end < 0:
         raise RuntimeError("Could not find the end of the upstream API server function")
@@ -121,52 +86,10 @@ def apply_source_overrides() -> None:
     if not SRC_PATH.is_file():
         raise RuntimeError(f"Missing source file: {SRC_PATH}")
 
-    server_domain = rust_string(
-        get_required_variable("SERVER_DOMAIN"), "SERVER_DOMAIN"
-    )
-    fixed_password_value = get_optional_variable("FIXED_PASSWORD")
-    fixed_password = (
-        rust_string(fixed_password_value, "FIXED_PASSWORD")
-        if fixed_password_value
-        else ""
-    )
-    api_server_value = get_optional_variable("API_SERVER")
-
-    source = SRC_PATH.read_text(encoding="utf-8")
-    source = replace_api_server(source, api_server_value)
-
-    debug_block = custom_settings_block("        ", fixed_password)
-    runtime_block = custom_settings_block("    ", fixed_password)
-    marker_count = source.count(CUSTOM_SETTINGS_MARKER)
-    if marker_count == 0:
-        debug_anchor = "        read_custom_client(data.trim());\n"
-        if source.count(debug_anchor) != 1:
-            raise RuntimeError("Could not find the debug custom-client anchor")
-        source = source.replace(debug_anchor, debug_anchor + debug_block, 1)
-
-        runtime_anchor = "        read_custom_client(&data.trim());\n    }\n}"
-        if source.count(runtime_anchor) != 1:
-            raise RuntimeError("Could not find the runtime custom-client anchor")
-        source = source.replace(
-            runtime_anchor,
-            "        read_custom_client(&data.trim());\n    }\n\n" + runtime_block + "}",
-            1,
-        )
-    elif marker_count != 2:
-        raise RuntimeError(
-            f"Expected both syscc custom settings blocks or none, found {marker_count}"
-        )
-
-    required = (
-        f'{rust_string(api_server_value, "API_SERVER")}.to_owned()'
-        if api_server_value
-        else None,
-        'keys::OPTION_ALLOW_REMOTE_CONFIG_MODIFICATION',
-        CUSTOM_SETTINGS_MARKER,
-    )
-    if any(value is not None and value not in source for value in required):
-        raise RuntimeError("Source override validation failed")
-    SRC_PATH.write_text(source, encoding="utf-8")
+    api_server = get_optional_variable("API_SERVER")
+    if api_server:
+        source = SRC_PATH.read_text(encoding="utf-8")
+        SRC_PATH.write_text(replace_api_server(source, api_server), encoding="utf-8")
 
 
 def apply_hbb_config_override() -> None:
@@ -234,11 +157,25 @@ def apply_pre_elevate_service() -> None:
 
 
 if __name__ == "__main__":
+    if get_optional_variable("FIXED_PASSWORD"):
+        raise RuntimeError("FIXED_PASSWORD is disabled for distributable clients")
     applied_source = os.environ.get("APPLY_SYSCC_OVERRIDES", "true") == "true"
     applied_hbb = os.environ.get(
         "APPLY_HBB_CONFIG_OVERRIDES",
         os.environ.get("APPLY_SYSCC_OVERRIDES", "true"),
     ) == "true"
+    if os.environ.get("SYSCC_DISTRIBUTION") == "true":
+        domain = get_required_variable("SERVER_DOMAIN") if applied_hbb else ""
+        api = get_optional_variable("API_SERVER") if applied_source else ""
+        for endpoint in ("//" + domain if domain else "", api):
+            if not endpoint:
+                continue
+            parsed = urlsplit(endpoint)
+            host = (parsed.hostname or "").rstrip(".")
+            if (not host or parsed.username is not None or parsed.password is not None
+                    or host.endswith((".invalid", ".example", ".test"))
+                    or host in {"localhost", "example.org", "example.com", "example.net"}):
+                raise RuntimeError("Invalid or test server address in distribution settings")
     if applied_source:
         apply_source_overrides()
     if applied_hbb:
