@@ -1,0 +1,65 @@
+name: Syscc upstream snapshot build
+run-name: RustDesk upstream snapshot build
+on:
+  push:
+    branches: ['syscc-build/**']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: flutter-release-1.5.5
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Apply validated repository configuration
+        shell: bash
+        env:
+          SERVER_DOMAIN: ${{ secrets.SERVER_DOMAIN }}
+          SERVER_PUBLIC_KEY: ${{ secrets.SERVER_PUBLIC_KEY }}
+          API_SERVER: ${{ secrets.API_SERVER }}
+          FIXED_PASSWORD: ''
+          APPLY_SYSCC_OVERRIDES: true
+          APPLY_HBB_CONFIG_OVERRIDES: true
+          PRE_ELEVATE_SERVICE: ${{ runner.os == 'Windows' && (false || secrets.PRE_ELEVATE_SERVICE == 'true') }}
+          SYSCC_DISTRIBUTION: 'true'
+        run: >-
+          set -euo pipefail; python_command=python3; command -v "$python_command"
+          >/dev/null 2>&1 || python_command=python; "$python_command" .syscc/apply.py
+  run-upstream-build:
+    needs: preflight
+    uses: ./.github/workflows/flutter-build.yml
+    secrets: inherit
+    with:
+      upload-artifact: true
+      upload-tag: "1.5.5"
+      publish-update-metadata: false
+  verify-release:
+    needs: run-upstream-build
+    if: true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: syscc-release-*
+          path: staged
+      - name: Verify complete delivery
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .syscc/verify-release.py --staged staged --output delivery --tag 1.5.5 --publish
+      - name: Retain verified delivery
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: syscc-verified-delivery
+          path: delivery
+          if-no-files-found: error
+          retention-days: 30
