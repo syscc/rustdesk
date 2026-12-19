@@ -177,11 +177,22 @@ def inject_homebrew_compatibility(build_workflow: str) -> str:
     )
 
 
+def inject_armv7_docker_platform(build_workflow: str) -> str:
+    pattern = r"(?m)^(      - uses: rustdesk-org/run-on-arch-action@[^\n]+\n)(?!        env:)"
+    replacement = (
+        r"\1"
+        "        env:\n"
+        "          DOCKER_DEFAULT_PLATFORM: ${{ matrix.job.arch == 'armv7' && 'linux/arm/v7' || '' }}\n"
+    )
+    return re.sub(pattern, replacement, build_workflow)
+
+
 def adapt_build_workflow(build_workflow: str, **configuration: bool) -> str:
     stage_releases = configuration.pop("stage_releases", True)
     if stage_releases:
         build_workflow = inject_windows_unzip_step(build_workflow)
         build_workflow = inject_homebrew_compatibility(build_workflow)
+        build_workflow = inject_armv7_docker_platform(build_workflow)
     return adapt(build_workflow, stage_releases=stage_releases, **configuration)[0]
 
 
