@@ -7,7 +7,7 @@
   ],
   "override_script_sha256": "4251b42b7b33a0ffdcc432b31e18d483e59f52b2f7fcb5b78eb71718fb02323b",
   "schema": 1,
-  "snapshot_base_sha": null,
+  "snapshot_base_sha": "7b69761b8e184560811c17ff8a5108d2df613b4a",
   "snapshot_ref": "syscc-build/1.5.5-final",
   "source_repository": "rustdesk/rustdesk",
   "source_sha": "c8fcee54fa301850cbe22190e0c2dc38ba4f67bf",
