@@ -29,6 +29,7 @@ on:
 
 env:
   UPLOAD_ARTIFACT: ${{ inputs.upload-artifact }}
+# brew install llvm create-dmg
 
 jobs:
   build-for-windows-flutter:
@@ -72,6 +73,7 @@ class PrepareSnapshotTests(unittest.TestCase):
         self.assertEqual(adapted.count("Stage release files"), 3)
         self.assertEqual(adapted.count("- name: Install unzip"), 2)
         self.assertEqual(adapted.count("if: env.UPLOAD_ARTIFACT == 'true'"), 2)
+        self.assertIn("HOMEBREW_NO_AUTO_UPDATE=1 brew install llvm create-dmg", adapted)
         self.assertIn("#   uses: softprops/action-gh-release@sha", adapted)
 
     def test_generates_snapshot_trigger_with_compatible_inputs(self):

@@ -169,10 +169,19 @@ def inject_windows_unzip_step(build_workflow: str) -> str:
     return "".join(lines)
 
 
+def inject_homebrew_compatibility(build_workflow: str) -> str:
+    return build_workflow.replace(
+        "brew install llvm create-dmg", "HOMEBREW_NO_AUTO_UPDATE=1 brew install llvm create-dmg"
+    ).replace(
+        "brew install pkg-config", "HOMEBREW_NO_AUTO_UPDATE=1 brew install pkg-config"
+    )
+
+
 def adapt_build_workflow(build_workflow: str, **configuration: bool) -> str:
     stage_releases = configuration.pop("stage_releases", True)
     if stage_releases:
         build_workflow = inject_windows_unzip_step(build_workflow)
+        build_workflow = inject_homebrew_compatibility(build_workflow)
     return adapt(build_workflow, stage_releases=stage_releases, **configuration)[0]
 
 
