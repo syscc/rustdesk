@@ -31,12 +31,38 @@ fn get_api_server_() -> String {
 }
 '''
 CORE_SOURCE = '''fn core_main() {
-    let _is_quick_support = !crate::platform::is_installed()
+    #[cfg(windows)]
+    if !crate::platform::is_installed()
         && args.is_empty()
-        && (config::LocalConfig::get_option("pre-elevate-service") == "Y");
+        && (config::LocalConfig::get_option("pre-elevate-service") == "Y")
+    {
+        use crate::portable_service::client;
+        if let Err(e) = client::start_portable_service(client::StartPara::Direct) {
+            log::error!("Failed to start portable service: {:?}", e);
+        }
+    }
 }
 '''
+PORTABLE_SERVICE_SOURCE = '''    pub enum StartPara {
+        Direct,
+        Logon(String, String),
+    }
+
+    fn launch() {
+        match para {
+            StartPara::Direct => {
+                match crate::platform::run_background(
+                    &std::env::current_exe()?.to_string_lossy().to_string(),
+                    &portable_service_arg,
+                ) {
+                    Ok(true) => {}
+                }
+            }
+        }
+    }
+'''
 HBB_SOURCE = '''pub const RENDEZVOUS_SERVERS: &[&str] = &["upstream.example.invalid"];
+    pub static ref PROD_RENDEZVOUS_SERVER: RwLock<String> = RwLock::new("".to_owned());
 pub const RS_PUB_KEY: &str = "upstream-public-key";
 '''
 MARKER = "// syscc pre-elevate-service default"
@@ -50,6 +76,7 @@ class ApplyOverridesTests(unittest.TestCase):
         self.common = self.write("src/common.rs", COMMON_SOURCE)
         self.core = self.write("src/core_main.rs", CORE_SOURCE)
         self.hbb = self.write("libs/hbb_common/src/config.rs", HBB_SOURCE)
+        self.service = self.write("src/server/portable_service.rs", PORTABLE_SERVICE_SOURCE)
 
     def write(self, relative_path, text):
         path = self.root / relative_path
@@ -82,18 +109,33 @@ class ApplyOverridesTests(unittest.TestCase):
         self.assertEqual(self.common.read_text(encoding="utf-8"), COMMON_SOURCE)
         self.assertEqual(self.hbb.read_text(encoding="utf-8"), HBB_SOURCE)
 
-    def test_enabled_without_server_secrets_only_sets_windows_local_default(self):
+    def test_pre_elevate_forces_local_setting_and_requests_uac(self):
         result = self.run_apply(elevate=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         source = self.common.read_text(encoding="utf-8")
-        self.assertIn('#[cfg(windows)]\n    {\n        config::DEFAULT_LOCAL_SETTINGS', source)
-        self.assertIn('.entry("pre-elevate-service".to_string())\n            .or_insert("Y".to_string());', source)
+        self.assertIn("config::OVERWRITE_LOCAL_SETTINGS", source)
+        self.assertIn('.insert("pre-elevate-service".to_string(), "Y".to_string());', source)
         self.assertEqual(source.count(MARKER), 1)
-        self.assertLess(source.index(MARKER), source.index("#[cfg(debug_assertions)]"))
-        self.assertNotIn("DEFAULT_SETTINGS", source)
-        self.assertNotIn("OVERWRITE_LOCAL_SETTINGS", source)
+        self.assertIn("StartPara::DirectUac", self.core.read_text(encoding="utf-8"))
+        self.assertIn("StartPara::DirectUac =>", self.service.read_text(encoding="utf-8"))
+        self.assertIn("crate::platform::run_uac(", self.service.read_text(encoding="utf-8"))
         self.assertEqual(self.hbb.read_text(encoding="utf-8"), HBB_SOURCE)
-        self.assertEqual(self.core.read_text(encoding="utf-8"), CORE_SOURCE)
+
+    def test_all_permissions_and_p2p_are_default_enabled(self):
+        result = self.run_apply(overrides=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        source = self.common.read_text(encoding="utf-8")
+        self.assertIn('defaults.insert("access-mode".to_string(), "full".to_string());', source)
+        for key in (
+            "enable-keyboard", "enable-clipboard", "enable-file-transfer", "enable-audio",
+            "enable-camera", "enable-terminal", "enable-tunnel", "enable-remote-restart",
+            "enable-record-session", "enable-privacy-mode", "allow-remote-config-modification",
+            "direct-server", "enable-tcp-punch", "enable-udp-punch", "enable-ipv6-punch", "enable-webrtc",
+        ):
+            if key == "allow-remote-config-modification":
+                self.assertIn(f'"{key}".to_string(),', source)
+            else:
+                self.assertIn(f'defaults.insert("{key}".to_string(), "Y".to_string());', source)
 
     def test_enabled_is_idempotent(self):
         first = self.run_apply(elevate=True)
@@ -115,7 +157,7 @@ class ApplyOverridesTests(unittest.TestCase):
         self.common.write_text(source, encoding="utf-8")
         result = self.run_apply(elevate=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Expected exactly one upstream custom-client loader", result.stderr)
+        self.assertIn("Expected exactly one custom-client loader", result.stderr)
         self.assertEqual(self.common.read_text(encoding="utf-8"), source)
 
     def test_rejects_incomplete_existing_patch(self):
@@ -130,9 +172,12 @@ class ApplyOverridesTests(unittest.TestCase):
         result = self.run_apply(overrides=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         source = self.common.read_text(encoding="utf-8")
-        self.assertNotIn(MARKER, source)
-        self.assertEqual(source, COMMON_SOURCE)
+        self.assertEqual(source.count("// syscc custom settings from repository variables"), 2)
+        self.assertIn('defaults.insert("access-mode".to_string(), "full".to_string());', source)
+        self.assertIn('defaults.insert("direct-server".to_string(), "Y".to_string());', source)
+        self.assertNotIn('allow-hide-cm', source)
         self.assertIn('pub const RENDEZVOUS_SERVERS: &[&str] = &["custom.example.invalid"];', self.hbb.read_text(encoding="utf-8"))
+        self.assertIn('pub static ref PROD_RENDEZVOUS_SERVER: RwLock<String> = RwLock::new("custom.example.invalid".to_owned());', self.hbb.read_text(encoding="utf-8"))
         result = self.run_apply(overrides=True, elevate=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         source = self.common.read_text(encoding="utf-8")
@@ -140,24 +185,37 @@ class ApplyOverridesTests(unittest.TestCase):
         self.assertNotIn('allow-hide-cm', source)
         self.assertNotIn('ALLOW_REMOTE_CONFIG_MODIFICATION', source)
 
-    def test_only_api_fallback_changes(self):
+    def test_api_fallback_is_replaced_and_defaults_are_added(self):
         result = self.run_apply(overrides=True, API_SERVER='https://new.invalid')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.common.read_text(), COMMON_SOURCE.replace('api.example.invalid', 'new.invalid'))
+        source = self.common.read_text()
+        self.assertIn('"https://new.invalid".to_owned()', source)
+        self.assertIn('defaults.insert("access-mode".to_string(), "full".to_string());', source)
         self.common.write_text(COMMON_SOURCE * 2)
         result = self.run_apply(overrides=True, API_SERVER='https://new.invalid')
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.common.read_text(), COMMON_SOURCE * 2)
 
+    def test_fixed_password_tracks_secret_presence_on_existing_snapshot_blocks(self):
+        result = self.run_apply(overrides=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_apply(overrides=True, FIXED_PASSWORD="blocked")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        source = self.common.read_text()
+        self.assertIn('hard_settings.insert("password".to_string(), "blocked".to_string());', source)
+        self.assertIn('"verification-method".to_string(),', source)
+        self.assertIn('"use-permanent-password".to_string(),', source)
+        self.assertEqual(source.count("// syscc custom settings from repository variables"), 2)
+        result = self.run_apply(overrides=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('hard_settings.insert("password".to_string(), "blocked".to_string());', self.common.read_text())
     def test_unsafe_or_incomplete_configuration_stops_the_build(self):
-        for settings in ({'FIXED_PASSWORD': 'blocked'}, {'SERVER_PUBLIC_KEY': ''},
-                         {'SERVER_DOMAIN': ''}, {'SYSCC_DISTRIBUTION': 'true'}):
+        for settings in ({'SERVER_PUBLIC_KEY': ''}, {'SERVER_DOMAIN': ''}, {'SYSCC_DISTRIBUTION': 'true'}):
             with self.subTest(settings=settings):
                 result = self.run_apply(overrides=True, **settings)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.hbb.read_text(), HBB_SOURCE)
                 self.assertEqual(self.common.read_text(), COMMON_SOURCE)
-
 
 if __name__ == "__main__":
     unittest.main()

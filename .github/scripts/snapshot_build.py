@@ -9,10 +9,9 @@ DOWNLOAD = "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c"
 RELEASE_PREFIX = "softprops/action-gh-release@"
 JOB_RE = re.compile(r"^  ([A-Za-z0-9_-]+):\n$")
 STEP_RE = re.compile(r"^      - ")
-FIXED_PASSWORD_ENV = '  FIXED_PASSWORD: "${{ secrets.FIXED_PASSWORD }}"\n'
 
 
-def step_text(source: bool, hbb: bool, elevate: bool) -> str:
+def step_text(source: bool, hbb: bool, elevate: bool, include_fixed_password: bool = True) -> str:
     domain = "${{ secrets.SERVER_DOMAIN }}" if hbb else "''"
     public_key = "${{ secrets.SERVER_PUBLIC_KEY }}" if hbb else "''"
     api_server = "${{ secrets.API_SERVER }}" if source else "''"
@@ -21,6 +20,7 @@ def step_text(source: bool, hbb: bool, elevate: bool) -> str:
         + str(elevate).lower()
         + " || secrets.PRE_ELEVATE_SERVICE == 'true') }}"
     )
+    fixed_password = "${{ secrets.FIXED_PASSWORD }}" if include_fixed_password else "''"
     return (
         "      - name: Apply validated repository configuration\n"
         "        shell: bash\n"
@@ -28,7 +28,7 @@ def step_text(source: bool, hbb: bool, elevate: bool) -> str:
         f"          SERVER_DOMAIN: {domain}\n"
         f"          SERVER_PUBLIC_KEY: {public_key}\n"
         f"          API_SERVER: {api_server}\n"
-        "          FIXED_PASSWORD: ''\n"
+        f"          FIXED_PASSWORD: {fixed_password}\n"
         f"          APPLY_SYSCC_OVERRIDES: {str(source).lower()}\n"
         f"          APPLY_HBB_CONFIG_OVERRIDES: {str(hbb).lower()}\n"
         f"          PRE_ELEVATE_SERVICE: {pre_elevate}\n"
@@ -106,7 +106,6 @@ def staged_step(job_name, step_index, condition, paths, matrix):
 def adapt(build: str, *, source: bool = False, hbb: bool = False, elevate: bool = False, stage_releases: bool = True):
     """Replace every upstream Release upload with artifact staging and inject config."""
     lines = build.splitlines(keepends=True)
-    lines = ["  FIXED_PASSWORD: ''\n" if line == FIXED_PASSWORD_ENV else line for line in lines]
     edits = []
     release_count = 0
     configured = []
@@ -130,7 +129,7 @@ def adapt(build: str, *, source: bool = False, hbb: bool = False, elevate: bool 
             )
             edits.append((step_start, step_end, replacement))
             release_count += 1
-        if steps and (source or hbb or elevate) and job_name.startswith(("build-", "generate-", "generate_")):
+        if steps and (source or hbb or elevate) and job_name.startswith("build-"):
             if checkout_count != 1 or checkout_end is None:
                 raise ValueError(f"Expected one recursive checkout in {job_name}")
             edits.append((checkout_end, checkout_end, step_text(source, hbb, elevate)))
@@ -164,7 +163,7 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
           persist-credentials: false
-{step_text(source, hbb, elevate)}  run-upstream-build:
+{step_text(source, hbb, elevate, include_fixed_password=False)}  run-upstream-build:
     needs: preflight
     uses: ./.github/workflows/flutter-build.yml
     secrets: inherit

@@ -11,7 +11,7 @@
 - 上游正式版本检查和手动构建入口；
 - 构建快照的创建、固定、调度和生命周期管理；
 - 快照级构建兼容补丁的白名单和元数据记录，例如当前 runner 缺少 `unzip` 时只在 Windows job 前安装该工具；
-- 明确白名单内的参数改写器，包括 `SERVER_DOMAIN`、`SERVER_PUBLIC_KEY`、`API_SERVER` 和 Windows 便携服务提权默认值；`FIXED_PASSWORD` 在公开分发链中始终阻断，直到另行完成受管凭据方案；
+- 明确白名单内的参数改写器，包括 `SERVER_DOMAIN`、`SERVER_PUBLIC_KEY`、`API_SERVER`、可选 `FIXED_PASSWORD` 和 Windows 便携服务提权默认值；固定密码只通过 Secret 进入最终二进制，不进入快照或 workflow；
 - 本仓库 Release 的发布约束、并发控制和验收；
 - 与上述逻辑对应的最小测试和说明。
 
@@ -107,8 +107,8 @@ GitHub Actions 不会因为某个步骤下载了新的 YAML 就在同一运行�
 | `SERVER_DOMAIN` | `libs/hbb_common/src/config.rs` 的 `RENDEZVOUS_SERVERS` | 旧改写启用时为空则失败；关闭时保留上游。只改内置后备列表，不改用户已有的 `custom-rendezvous-server`，不另设中继地址。使用非真实测试域名比对唯一声明和优先级，不连接该域名。 |
 | `SERVER_PUBLIC_KEY` | 同文件的 `RS_PUB_KEY` | 与服务器域名配套；空值时失败；只使用公钥，不使用私钥。用公开测试公钥比较改写前后的指纹，并确认显式 key 仍具有更高优先级。 |
 | `API_SERVER` | `src/common.rs` 的 `get_api_server_` 后备值 | 可选；为空时保持上游默认。确认显式 API、Windows 文件名配置和自定义会合地址推导的优先级不被覆盖。不向真实 API 登录或发请求。 |
-| `FIXED_PASSWORD` | 当前不进入分发构建 | 改写器和快照 workflow 都会拒绝该值；只有另行完成受管凭据、独立凭据、授权和撤销方案后才能重新设计。不得把真实共享密码写入公开 Release、公开构建快照、日志或测试产物。 |
-| `PRE_ELEVATE_SERVICE` | Windows 便携服务启动默认值 | 可选布尔值，只作用于 Windows 便携版；`true` 只请求 UAC，不绕过 UAC，也不外推到安装版或其他平台。 |
+| `FIXED_PASSWORD` | 可选 Secret | 有值时写入最终客户端硬设置并使用固定密码验证；为空时不改写。真实值不能进入公开快照、workflow、日志或测试产物，但最终二进制包含密码。 |
+| `PRE_ELEVATE_SERVICE` | Windows 便携服务启动 | 可选 Secret；`true` 时覆盖旧本地关闭值，并通过 `runas` 请求 UAC 启动 portable service；不提升主界面，也不作用于安装版或其他平台。 |
 
 ### 4.2 子模块约束
 
@@ -124,11 +124,13 @@ GitHub Actions 不会因为某个步骤下载了新的 YAML 就在同一运行�
 
 ### 4.3 固定密码的安全边界
 
-`FIXED_PASSWORD` 曾是构建时预配置需求，但当前公开分发链明确禁用。持有客户端的人可能提取嵌入值，因此不能把同一个共享密码写入公开 Release 或公开构建快照。
+新配置的默认值将 `access-mode` 设为 `full`，启用截图中列出的控制、剪贴板、文件/音频传输、摄像头、终端、TCP 隧道、远程重启、录制、隐私模式和远程修改配置；同时启用 Direct IP Access 与 TCP/UDP/IPv6/WebRTC P2P。这些值仅作为 DEFAULT，用户保存的设置仍优先。
 
-在确定受管部署、独立凭据、授权和撤销边界前，不把真实 `FIXED_PASSWORD` 写入源码、日志、快照或测试产物。实现该需求前必须单独完成安全方案和成品验证；不能把“客户端免手填”当作允许公开分发共享秘密。
+`FIXED_PASSWORD` 是可选构建时预配置。Secret 有值时客户端会包含该固定密码，持有客户端的人可能提取它；真实值只通过 Secret 传入 runner，不进入快照、workflow 或日志。
 
-旧改写中默认允许远端修改配置、隐藏连接管理窗口等行为属于历史副作用，不随其他字段自动带入。若需要保留，必须单独列入白名单并验收。
+构建流程在各平台 runner 的 checkout 后读取 `FIXED_PASSWORD` Secret 并注入编译输入；Secret 为空则不添加固定密码。Release 客户端本身包含固定密码，操作者需限制分发范围并做好口令轮换。
+
+隐藏连接管理窗口等旧改写行为不随其他字段自动带入；截图列出的远程修改配置权限已明确纳入默认权限白名单。
 
 ## 五、发布行为
 

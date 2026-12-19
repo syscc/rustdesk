@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+import snapshot_build
 
 
 MODULE_PATH = Path(__file__).with_name("prepare-upstream-snapshot.py")
@@ -101,16 +102,18 @@ class PrepareSnapshotTests(unittest.TestCase):
         with self.assertRaises(MODULE.SnapshotError):
             MODULE.validate_snapshot_ref("main")
 
-    def test_rejects_fixed_password_before_snapshot_commit(self):
-        with mock.patch.dict(MODULE.os.environ, {"FIXED_PASSWORD": "x"}, clear=False):
-            with self.assertRaises(MODULE.SnapshotError):
-                MODULE.apply_overrides(
-                    Path("/tmp/unused-source"),
-                    Path("/tmp/unused-override.py"),
-                    apply_syscc_overrides=True,
-                    apply_hbb_overrides=False,
-                    pre_elevate_service=False,
-                )
+    def test_snapshot_wrapper_reads_fixed_password_only_from_inherited_secret(self):
+        trigger = MODULE.snapshot_workflow(
+            BUILD_WORKFLOW,
+            trigger_on_push=True,
+            upload_artifact=True,
+            upload_tag="1.5.5",
+            publish_release=True,
+        )
+        self.assertIn("FIXED_PASSWORD: ''", trigger)
+        self.assertNotIn("FIXED_PASSWORD: ${{ secrets.FIXED_PASSWORD }}", trigger)
+        self.assertIn("FIXED_PASSWORD: ${{ secrets.FIXED_PASSWORD }}", snapshot_build.step_text(True, True, True))
+        self.assertIn("FIXED_PASSWORD: ''", snapshot_build.step_text(True, True, True, include_fixed_password=False))
 
     def test_metadata_records_source_and_override_script(self):
         with tempfile.TemporaryDirectory() as temporary:
