@@ -1,0 +1,24 @@
+{
+  "compatibility_patches": [
+    "windows-unzip",
+    "runtime-configuration",
+    "staged-release-files"
+  ],
+  "materialized_submodules": [
+    "libs/hbb_common"
+  ],
+  "override_script_sha256": "6dae739888c4f5ee8a268ea1046cfa7066e35b50036349928d62d91049cdc7df",
+  "schema": 1,
+  "snapshot_base_sha": null,
+  "snapshot_ref": "syscc-build/1.5.5-50460829214",
+  "source_repository": "rustdesk/rustdesk",
+  "source_sha": "c8fcee54fa301850cbe22190e0c2dc38ba4f67bf",
+  "source_tag": "1.5.5",
+  "submodules": [
+    {
+      "dirty": false,
+      "path": "libs/hbb_common",
+      "sha": "4aa4ed26519b15ede45ca3fa5b955c687b4cd3ae"
+    }
+  ]
+}
