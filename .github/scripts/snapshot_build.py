@@ -75,7 +75,7 @@ def release_paths(lines, start, end):
         if lines[index].lstrip().startswith("files:"):
             files_indent = len(lines[index]) - len(lines[index].lstrip())
             inline = lines[index].split(":", 1)[1].strip()
-            if inline:
+            if inline and inline not in {"|", ">", "|-", "|+", ">-", ">+"}:
                 return "            " + inline + "\n"
             values = []
             for line in lines[index + 1 : end]:
