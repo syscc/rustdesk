@@ -170,9 +170,15 @@ def inject_windows_unzip_step(build_workflow: str) -> str:
 
 
 def inject_homebrew_compatibility(build_workflow: str) -> str:
+    build_workflow = build_workflow.replace(
+        "brew install llvm create-dmg",
+        """if [[ \"${{ matrix.job.arch }}\" == \"x86_64\" ]]; then
+              HOMEBREW_NO_AUTO_UPDATE=1 brew install --force-bottle create-dmg
+          else
+              HOMEBREW_NO_AUTO_UPDATE=1 brew install llvm create-dmg
+          fi""",
+    )
     return build_workflow.replace(
-        "brew install llvm create-dmg", "HOMEBREW_NO_AUTO_UPDATE=1 brew install --force-bottle llvm create-dmg"
-    ).replace(
         "brew install pkg-config", "HOMEBREW_NO_AUTO_UPDATE=1 brew install --force-bottle pkg-config"
     )
 
