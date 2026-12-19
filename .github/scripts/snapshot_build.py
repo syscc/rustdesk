@@ -153,7 +153,7 @@ run-name: RustDesk upstream snapshot build
 on:
 {trigger}  workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: flutter-release-{tag}
   cancel-in-progress: false
