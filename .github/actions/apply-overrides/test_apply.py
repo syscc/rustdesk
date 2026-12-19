@@ -205,10 +205,12 @@ class ApplyOverridesTests(unittest.TestCase):
         self.assertIn('hard_settings.insert("password".to_string(), "blocked".to_string());', source)
         self.assertIn('"verification-method".to_string(),', source)
         self.assertIn('"use-permanent-password".to_string(),', source)
+        self.assertIn("config::OVERWRITE_SETTINGS.write().unwrap()", source)
         self.assertEqual(source.count("// syscc custom settings from repository variables"), 2)
         result = self.run_apply(overrides=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn('hard_settings.insert("password".to_string(), "blocked".to_string());', self.common.read_text())
+        self.assertNotIn("config::OVERWRITE_SETTINGS.write().unwrap()", self.common.read_text())
     def test_unsafe_or_incomplete_configuration_stops_the_build(self):
         for settings in ({'SERVER_PUBLIC_KEY': ''}, {'SERVER_DOMAIN': ''}, {'SYSCC_DISTRIBUTION': 'true'}):
             with self.subTest(settings=settings):

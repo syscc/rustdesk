@@ -136,9 +136,11 @@ def custom_settings_block(indent: str, fixed_password: str) -> str:
                     f"{indent}    );",
                 ]
             )
+        lines.extend([f"{indent}}}", f"{indent}{{"])
+        lines.append(f"{indent}    let mut overwrite = config::OVERWRITE_SETTINGS.write().unwrap();")
         lines.extend(
             [
-                f"{indent}    hard_settings.insert(",
+                f"{indent}    overwrite.insert(",
                 f'{indent}        "verification-method".to_string(),',
                 f'{indent}        "use-permanent-password".to_string(),',
                 f"{indent}    );",
