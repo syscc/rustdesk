@@ -1,0 +1,51 @@
+name: Clean up RustDesk build snapshot
+
+on:
+  workflow_run:
+    # The snapshot replaces flutter-tag.yml on its branch; include both workflow names.
+    workflows: ['Syscc upstream snapshot build', 'Flutter Tag Build']
+    types: [completed]
+    branches: ['syscc-build/**']
+
+permissions: {}
+
+jobs:
+  delete-snapshot:
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.path == '.github/workflows/flutter-tag.yml' &&
+      github.event.workflow_run.display_title == 'RustDesk upstream snapshot build' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      startsWith(github.event.workflow_run.head_branch, 'syscc-build/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Delete the finished run's snapshot branch
+        shell: bash
+        env:
+          SNAPSHOT_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          SNAPSHOT_SHA: ${{ github.event.workflow_run.head_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ref="refs/heads/$SNAPSHOT_BRANCH"
+          if [[ "$SNAPSHOT_BRANCH" != syscc-build/* || ! "$SNAPSHOT_SHA" =~ ^[0-9a-f]{40}$ ]] || ! git check-ref-format "$ref"; then
+            echo '::error::Invalid snapshot branch or SHA'
+            exit 1
+          fi
+
+          # Do not check out or execute any files from the completed workflow's branch.
+          git init --quiet "$RUNNER_TEMP/snapshot-cleanup"
+          cd "$RUNNER_TEMP/snapshot-cleanup"
+          remote="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.$GITHUB_SERVER_URL/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+
+          remote_ref=$(git ls-remote --refs "$remote" "$ref")
+          if [[ "$remote_ref" != "$SNAPSHOT_SHA"$'\t'"$ref" ]]; then
+            echo "Snapshot branch is missing or has moved; skipping deletion: $ref"
+            exit 0
+          fi
+          git push --force-with-lease="$ref:$SNAPSHOT_SHA" "$remote" ":$ref"

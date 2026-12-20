@@ -718,6 +718,63 @@ class WorkflowContractTest < Minitest::Test
     assert_equal ['--upload-artifact'], reusable.lines.map(&:chomp) & flags
   end
 
+  def test_snapshot_cleanup_only_targets_completed_same_repo_snapshot_pushes
+    workflow = YAML.load_file(File.join(ROOT, '.github', 'workflows', 'cleanup-upstream-snapshot.yml'))
+    trigger = event_config(workflow).fetch('workflow_run')
+    assert_equal ['completed'], trigger.fetch('types')
+    assert_equal ['syscc-build/**'], trigger.fetch('branches')
+    assert_equal ['Syscc upstream snapshot build', 'Flutter Tag Build'], trigger.fetch('workflows')
+    assert_equal({}, workflow.fetch('permissions'))
+
+    job = workflow.fetch('jobs').fetch('delete-snapshot')
+    assert_equal({ 'contents' => 'write' }, job.fetch('permissions'))
+    assert_equal [
+      "github.event.workflow_run.event == 'push'",
+      "github.event.workflow_run.path == '.github/workflows/flutter-tag.yml'",
+      "github.event.workflow_run.display_title == 'RustDesk upstream snapshot build'",
+      'github.event.workflow_run.head_repository.id == github.event.repository.id',
+      "startsWith(github.event.workflow_run.head_branch, 'syscc-build/')"
+    ], job.fetch('if').split(' && ')
+    assert_equal 1, steps(job).length
+    cleanup = steps(job).first
+    refute cleanup.key?('uses')
+    assert_equal '${{ github.event.workflow_run.head_branch }}', cleanup.fetch('env').fetch('SNAPSHOT_BRANCH')
+    assert_equal '${{ github.event.workflow_run.head_sha }}', cleanup.fetch('env').fetch('SNAPSHOT_SHA')
+    assert_includes cleanup.fetch('run'), 'git push --force-with-lease="$ref:$SNAPSHOT_SHA"'
+  end
+
+  def test_snapshot_cleanup_deletes_exact_ref_and_keeps_moved_and_non_snapshot_refs
+    workflow = YAML.load_file(File.join(ROOT, '.github', 'workflows', 'cleanup-upstream-snapshot.yml'))
+    script = steps(workflow.fetch('jobs').fetch('delete-snapshot')).first.fetch('run')
+    Dir.mktmpdir do |dir|
+      repo = File.join(dir, 'fixture.git')
+      git = lambda do |*args, input: ''|
+        output, error, status = Open3.capture3('git', *args, chdir: dir, stdin_data: input)
+        assert status.success?, error
+        output.strip
+      end
+      git.call('init', '--quiet', '--bare', repo)
+      tree = git.call('--git-dir', repo, 'mktree')
+      identity = ['--git-dir', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid']
+      sha = git.call(*identity, 'commit-tree', tree, '-m', 'snapshot')
+      moved_sha = git.call(*identity, 'commit-tree', tree, '-p', sha, '-m', 'moved')
+      git.call('--git-dir', repo, 'symbolic-ref', 'HEAD', 'refs/heads/main')
+      { 'main' => sha, 'syscc-build/1.5.5-test' => sha, 'syscc-build/1.5.5-moved' => moved_sha }.each do |branch, tip|
+        git.call('--git-dir', repo, 'update-ref', "refs/heads/#{branch}", tip)
+      end
+      env = { 'RUNNER_TEMP' => dir, 'GITHUB_SERVER_URL' => dir, 'GITHUB_REPOSITORY' => 'fixture',
+              'GH_TOKEN' => 'test-only', 'SNAPSHOT_SHA' => sha }
+      { 'syscc-build/1.5.5-test' => true, 'syscc-build/1.5.5-moved' => true,
+        'syscc-build/1.5.5-missing' => true, 'main' => false }.each do |branch, expected|
+        _, error, status = Open3.capture3(env.merge('SNAPSHOT_BRANCH' => branch), 'bash', '-c', script)
+        assert_equal expected, status.success?, error
+      end
+      assert_equal ['refs/heads/main', 'refs/heads/syscc-build/1.5.5-moved'],
+                   git.call('--git-dir', repo, 'for-each-ref', '--format=%(refname)').lines.map(&:chomp)
+      assert_equal moved_sha, git.call('--git-dir', repo, 'rev-parse', 'refs/heads/syscc-build/1.5.5-moved')
+    end
+  end
+
   def test_windows_unzip_prerequisite_and_i686_usbmmidd_extraction_contract
     flutter_job = @build_jobs.fetch('build-for-windows-flutter')
     unzip_steps = steps(flutter_job).select { |step| step['name'] == 'Ensure unzip is available for Flutter' }
