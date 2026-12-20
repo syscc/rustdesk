@@ -141,9 +141,13 @@ class ApplyOverridesTests(unittest.TestCase):
         first = self.run_apply(elevate=True)
         self.assertEqual(first.returncode, 0, first.stderr)
         source = self.common.read_bytes()
+        core = self.core.read_bytes()
+        service = self.service.read_bytes()
         second = self.run_apply(elevate=True)
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(self.common.read_bytes(), source)
+        self.assertEqual(self.core.read_bytes(), core)
+        self.assertEqual(self.service.read_bytes(), service)
 
     def test_rejects_unsupported_source_before_writing(self):
         self.core.write_text('fn core_main() {}\n', encoding="utf-8")

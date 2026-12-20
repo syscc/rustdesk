@@ -245,6 +245,17 @@ def apply_pre_elevate_service() -> None:
         raise RuntimeError("Selected source does not support pre-elevate-service")
 
     source = SRC_PATH.read_text(encoding="utf-8")
+    if PRE_ELEVATE_SERVICE_MARKER in source:
+        complete = (
+            source.count(PRE_ELEVATE_SERVICE_MARKER) == 1
+            and core_main.count("StartPara::DirectUac") == 1
+            and service.count("DirectUac,") == 1
+            and service.count("StartPara::DirectUac =>") == 1
+            and service.count("crate::platform::run_uac(") == 1
+        )
+        if complete:
+            return
+        raise RuntimeError("pre-elevate-service override validation failed")
     newline = chr(10)
     block = newline.join(
         [
