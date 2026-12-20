@@ -49,6 +49,7 @@ jobs:
       snapshot-ref: syscc-build/${{ needs.detect-upstream-release.outputs.upstream-version }}-${{ github.run_id }}
       apply-syscc-overrides: true
       apply-hbb-overrides: true
+      pre-elevate-service: true
       upload-artifact: true
       upload-tag: ${{ needs.detect-upstream-release.outputs.upstream-version }}
       publish-release: true

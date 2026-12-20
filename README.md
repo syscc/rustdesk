@@ -42,7 +42,7 @@ inspect-source 预检：读取 Cargo 版本、vcpkg baseline、源码 SHA 和构
 
 当前正在实施方案 3：`.github/workflows/prepare-upstream-snapshot.yml` 是第一阶段实验入口。它按指定的上游稳定 tag 创建本地构建快照，保留上游源码、workflow、actions、patches 和构建脚本，并生成快照内的触发入口。默认只在 runner 临时目录准备快照，不 push 快照 ref，也不触发构建；只有显式开启对应输入后才会执行远端写入或调度。启用 `dispatch-build` 时，快照入口使用 `push` 事件自启动，避免 GitHub API 按默认分支加载错误的 workflow。
 
-快照改写器位于 `.github/scripts/prepare-upstream-snapshot.py`。它会固定上游 commit、改写每个发布步骤为 Actions artifact 暂存、在所有独立 checkout 后注入白名单配置、物化 `libs/hbb_common`、生成快照元数据，并调用 `.syscc/verify-release.py` 在制品齐套且校验和生成后才发布 Release。`FIXED_PASSWORD` 为空时不写入；配置了 Repository Secret 时，只在 runner 的实际构建 checkout 注入，真实值不写入快照或 workflow 文件，但会嵌入最终客户端二进制。推送包含 `.github/workflows` 的快照需要配置 `SNAPSHOT_TOKEN`（具有 workflow 文件写权限的 PAT 或 GitHub App token）；默认 `GITHUB_TOKEN` 只能用于普通内容写入。现有完整构建 workflow 暂时保留，作为迁移期间的回退基线。
+快照改写器位于 `.github/scripts/prepare-upstream-snapshot.py`。它会固定上游 commit、改写每个发布步骤为 Actions artifact 暂存、在所有独立 checkout 后注入白名单配置、物化 `libs/hbb_common`、生成快照元数据，并调用 `.syscc/verify-release.py` 在制品齐套且校验和生成后才发布 Release。`FIXED_PASSWORD` 的 Repository Variable 有值时优先使用，并兼容同名 Repository Secret；两者为空时不写入。值只在 runner 的实际构建 checkout 注入，不写入快照或 workflow 文件，但会嵌入最终客户端二进制。推送包含 `.github/workflows` 的快照需要配置 `SNAPSHOT_TOKEN`（具有 workflow 文件写权限的 PAT 或 GitHub App token）；默认 `GITHUB_TOKEN` 只能用于普通内容写入。现有完整构建 workflow 暂时保留，作为迁移期间的回退基线。
 当前已记录一个 runner 兼容补丁：上游 1.5.5 的 Windows job 依赖 `unzip`，而当前 Windows runner 镜像可能未提供该命令；快照器只在两个 Windows job 开始处安装 `unzip`，不改上游编译命令。Android 依赖下载收到 HTTP 429 时应重跑构建，不把外部限流伪装成代码修复。
 
 ## 自动同步上游正式版
@@ -63,23 +63,23 @@ inspect-source 预检：读取 Cargo 版本、vcpkg baseline、源码 SHA 和构
 - 旧 tag 如果没有 DRM 或 MSI template 能力，只跳过对应变体；普通 MSI 构建不受影响。
 - 保留的本地回退入口支持 `upload-artifact=true` 与 `publish-release=false` 的完整打包验证；自动同步快照入口始终先上传 Actions artifact，再由独立验收 job 在制品齐全后发布 Release。
 
-## 仓库 Secrets 配置
+## 仓库构建配置
 
-在 GitHub 仓库的 **Settings → Secrets and variables → Actions → Secrets** 中配置：
+在 GitHub 仓库的 **Settings → Secrets and variables → Actions** 中配置：
 
-| Secret | 必填 | 用途 |
-| --- | --- | --- |
-| `SERVER_DOMAIN` | 是 | `hbbs`（ID 服务器）：填写域名，供客户端注册自己的 ID、查找对端并协商直连。 |
-| `SERVER_PUBLIC_KEY` | 是 | `hbbs`（ID 服务器）的公钥：填写服务器上 `id_ed25519.pub` 的内容，用于验证服务器身份。 |
-| `FIXED_PASSWORD` | 可选 | Secret 有值时写入最终客户端的启动硬设置并使用固定密码验证；为空时不写入。真实值只通过 GitHub Secret 传递，不进入公开快照或 workflow 文件，但会包含在最终客户端二进制中。 |
-| `API_SERVER` | 否 | API 服务器：填写含 `https://` 或 `http://` 的完整地址，供账号登录等功能使用；留空沿用上游默认地址。 |
-| `PRE_ELEVATE_SERVICE` | 否 | Windows 便携服务：设为 `true` 时，便携版启动会请求管理员授权（UAC）；留空或设为 `false` 不启用此默认行为。 |
+| 名称 | 类型 | 必填 | 用途 |
+| --- | --- | --- | --- |
+| `SERVER_DOMAIN` | Secret | 是 | `hbbs`（ID 服务器）：填写域名，供客户端注册自己的 ID、查找对端并协商直连。 |
+| `SERVER_PUBLIC_KEY` | Secret | 是 | `hbbs`（ID 服务器）的公钥：填写服务器上 `id_ed25519.pub` 的内容，用于验证服务器身份。 |
+| `FIXED_PASSWORD` | Repository Variable（兼容同名 Secret） | 否 | 有值时写入最终客户端的启动硬设置并使用固定密码验证；两者均为空时不写入。值只在构建 runner 临时传入，不写入公开快照或 workflow 文件，但会包含在最终客户端二进制中。 |
+| `API_SERVER` | Secret | 否 | API 服务器：填写含 `https://` 或 `http://` 的完整地址，供账号登录等功能使用；留空沿用上游默认地址。 |
+| `PRE_ELEVATE_SERVICE` | Secret | 否 | Windows 便携服务：设为 `true` 时，便携版启动会请求管理员授权（UAC）；留空或设为 `false` 不启用此默认行为。 |
 
 当前快照的首次配置默认值：权限模式为「完全访问」，截图中的键盘鼠标、剪贴板、文件/音频传输、摄像头、终端、TCP 隧道、远程重启、会话录制、隐私模式和远程修改配置均启用；安全项「Direct IP Access」以及 TCP/UDP/IPv6/WebRTC P2P 也默认启用。这些是 DEFAULT 设置。`PRE_ELEVATE_SERVICE=true` 会覆盖本地已保存的关闭值，并让 Windows 便携版启动 portable service 时通过 `runas` 请求 UAC；已安装版不适用。
 
 `hbbr`（中继服务器）在两端无法直连时转发会话流量。这些构建变量都不单独指定 `hbbr` 地址；需要指定时，可由 `hbbs` 下发中继地址，或在客户端网络设置中填写「中继服务器」。
 
-这些值通过 Repository secrets 传入构建流程，不会写入 `main` 源码；`FIXED_PASSWORD` 只有在 Secret 有值时才进入最终客户端二进制，真实值不会写入公开快照、workflow 或日志。
+除 `FIXED_PASSWORD` 外，其余配置通过 Repository Secrets 传入构建流程；`FIXED_PASSWORD` 优先读取 Repository Variable，并兼容同名 Secret。值有配置时会写入最终客户端二进制，配置值不写入公开快照、workflow 或日志。
 
 签名与公证相关的 secrets（`ANDROID_SIGNING_KEY`、`MACOS_P12_BASE64`、`SIGN_BASE_URL`、`SIGN_SECRET_KEY` 等）为可选：未配置时工作流会跳过对应签名步骤，仍可完成构建；Android 的签名 APK 制品仅在配置 `ANDROID_SIGNING_KEY` 时上传。
 

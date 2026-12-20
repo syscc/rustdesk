@@ -299,8 +299,6 @@ def apply_overrides(
     apply_hbb_overrides: bool,
     pre_elevate_service: bool,
 ) -> None:
-    if os.environ.get("FIXED_PASSWORD", "").strip():
-        raise SnapshotError("FIXED_PASSWORD cannot be embedded in a public snapshot")
     environment = os.environ.copy()
     environment.update(
         GITHUB_WORKSPACE=str(source),

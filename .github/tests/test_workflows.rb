@@ -491,7 +491,7 @@ class WorkflowContractTest < Minitest::Test
     end
   end
 
-  def test_pre_elevate_service_is_opt_in_and_resolved_only_in_windows_prepare_steps
+  def test_pre_elevate_service_is_enabled_for_release_entrypoints_and_resolved_only_in_windows_prepare_steps
     input = 'pre-elevate-service'
     build_call = event_config(@build).fetch('workflow_call')
     build_input = build_call.fetch('inputs').fetch(input)
@@ -507,7 +507,7 @@ class WorkflowContractTest < Minitest::Test
       SYNC_WORKFLOW => sync_jobs.fetch('build-upstream-latest')
     }.each do |path, job|
       assert_equal 'inherit', job.fetch('secrets')
-      refute job.fetch('with').key?(input), 'entrypoints must not forward the repository variable'
+      assert_equal true, job.fetch('with').fetch(input), 'release entrypoints must request portable-service elevation'
       refute_match(/vars\.PRE_ELEVATE_SERVICE/, File.read(path))
       refute_match(/secrets\./, job.fetch('with').to_s,
                    'secrets are not available in reusable workflow call inputs')
@@ -651,6 +651,7 @@ class WorkflowContractTest < Minitest::Test
                  forwarded['snapshot-ref'])
     assert_equal true, forwarded['apply-syscc-overrides']
     assert_equal true, forwarded['apply-hbb-overrides']
+    assert_equal true, forwarded['pre-elevate-service']
     assert_equal true, forwarded['upload-artifact']
     assert_equal '${{ needs.detect-upstream-release.outputs.upstream-version }}', forwarded['upload-tag']
     assert_equal true, forwarded['publish-release']

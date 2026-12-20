@@ -102,7 +102,7 @@ class PrepareSnapshotTests(unittest.TestCase):
         with self.assertRaises(MODULE.SnapshotError):
             MODULE.validate_snapshot_ref("main")
 
-    def test_snapshot_wrapper_reads_fixed_password_only_from_inherited_secret(self):
+    def test_snapshot_build_reads_fixed_password_from_repository_variable(self):
         trigger = MODULE.snapshot_workflow(
             BUILD_WORKFLOW,
             trigger_on_push=True,
@@ -111,8 +111,8 @@ class PrepareSnapshotTests(unittest.TestCase):
             publish_release=True,
         )
         self.assertIn("FIXED_PASSWORD: ''", trigger)
-        self.assertNotIn("FIXED_PASSWORD: ${{ secrets.FIXED_PASSWORD }}", trigger)
-        self.assertIn("FIXED_PASSWORD: ${{ secrets.FIXED_PASSWORD }}", snapshot_build.step_text(True, True, True))
+        self.assertNotIn("FIXED_PASSWORD: ${{ vars.FIXED_PASSWORD }}", trigger)
+        self.assertIn("FIXED_PASSWORD: ${{ vars.FIXED_PASSWORD || secrets.FIXED_PASSWORD }}", snapshot_build.step_text(True, True, True))
         self.assertIn("FIXED_PASSWORD: ''", snapshot_build.step_text(True, True, True, include_fixed_password=False))
 
     def test_metadata_records_source_and_override_script(self):

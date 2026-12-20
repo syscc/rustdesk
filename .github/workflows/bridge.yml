@@ -24,7 +24,7 @@ env:
   RUST_VERSION: "1.75" # https://github.com/rustdesk/rustdesk/discussions/7503
   SERVER_DOMAIN: "${{ secrets.SERVER_DOMAIN }}"
   SERVER_PUBLIC_KEY: "${{ secrets.SERVER_PUBLIC_KEY }}"
-  FIXED_PASSWORD: "${{ secrets.FIXED_PASSWORD }}"
+  FIXED_PASSWORD: "${{ vars.FIXED_PASSWORD || secrets.FIXED_PASSWORD }}"
   API_SERVER: "${{ secrets.API_SERVER }}"
 
 jobs:

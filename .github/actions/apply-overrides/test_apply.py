@@ -196,7 +196,7 @@ class ApplyOverridesTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.common.read_text(), COMMON_SOURCE * 2)
 
-    def test_fixed_password_tracks_secret_presence_on_existing_snapshot_blocks(self):
+    def test_fixed_password_tracks_variable_presence_on_existing_snapshot_blocks(self):
         result = self.run_apply(overrides=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         result = self.run_apply(overrides=True, FIXED_PASSWORD="blocked")

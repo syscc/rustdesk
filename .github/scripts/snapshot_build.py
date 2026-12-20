@@ -20,7 +20,7 @@ def step_text(source: bool, hbb: bool, elevate: bool, include_fixed_password: bo
         + str(elevate).lower()
         + " || secrets.PRE_ELEVATE_SERVICE == 'true') }}"
     )
-    fixed_password = "${{ secrets.FIXED_PASSWORD }}" if include_fixed_password else "''"
+    fixed_password = "${{ vars.FIXED_PASSWORD || secrets.FIXED_PASSWORD }}" if include_fixed_password else "''"
     return (
         "      - name: Apply validated repository configuration\n"
         "        shell: bash\n"
