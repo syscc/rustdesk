@@ -4,55 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       source-tag:
-        description: Stable upstream RustDesk tag to snapshot
+        description: Stable upstream RustDesk tag to snapshot (Latest resolves the newest non-draft, non-prerelease release)
         required: true
-        default: "1.5.5"
+        default: "Latest"
         type: string
-      snapshot-ref:
-        description: Branch ref that will hold the prepared snapshot
-        required: true
-        default: "syscc-build-manual"
-        type: string
-      apply-syscc-overrides:
-        description: Apply the configured client overrides to the snapshot
-        required: true
-        default: false
-        type: boolean
-      apply-hbb-overrides:
-        description: Apply rendezvous domain and public key to the hbb_common submodule
-        required: true
-        default: false
-        type: boolean
-      pre-elevate-service:
-        description: Enable Windows portable-service elevation by default
-        required: true
-        default: false
-        type: boolean
-      upload-artifact:
-        description: Upload packages as Actions artifacts in the dispatched snapshot build
-        required: true
-        default: true
-        type: boolean
-      upload-tag:
-        description: Artifact and optional Release tag used by the snapshot build
-        required: true
-        default: "snapshot"
-        type: string
-      publish-release:
-        description: Publish the dispatched build to a Release in this repository
-        required: true
-        default: false
-        type: boolean
-      push-snapshot:
-        description: Push the prepared snapshot ref to this repository
-        required: true
-        default: false
-        type: boolean
-      dispatch-build:
-        description: Generate a push-triggered snapshot build after pushing the snapshot ref
-        required: true
-        default: false
-        type: boolean
 
   workflow_call:
     inputs:
@@ -112,19 +67,71 @@ jobs:
           persist-credentials: false
           fetch-depth: 1
 
+      - name: Resolve Latest upstream stable tag
+        id: resolve
+        shell: bash
+        env:
+          SOURCE_REPOSITORY: rustdesk/rustdesk
+          SOURCE_TAG_INPUT: ${{ inputs.source-tag }}
+          UPLOAD_TAG_INPUT: ${{ inputs.upload-tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          resolve_latest() {
+            curl --fail-with-body --silent --show-error \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$SOURCE_REPOSITORY/releases/latest" \
+              | jq --raw-output --exit-status \
+                'if .draft == false and .prerelease == false and (.tag_name | type) == "string" then .tag_name else empty end'
+          }
+
+          source_tag="$SOURCE_TAG_INPUT"
+          case "${source_tag,,}" in
+            latest|refs/tags/latest)
+              source_tag="$(resolve_latest)"
+              ;;
+          esac
+
+          if [[ ! "$source_tag" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Upstream stable tag must be X.Y.Z or vX.Y.Z, got '$source_tag'"
+            exit 1
+          fi
+
+          upload_tag="$UPLOAD_TAG_INPUT"
+          case "${upload_tag,,}" in
+            latest|refs/tags/latest)
+              upload_tag="$source_tag"
+              ;;
+          esac
+          if [[ -z "$upload_tag" ]]; then
+            upload_tag="$source_tag"
+          fi
+
+          {
+            echo "source_tag=$source_tag"
+            echo "upload_tag=$upload_tag"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Resolved upstream stable tag: $source_tag"
+          echo "Resolved upload tag: $upload_tag"
+
       - name: Prepare upstream snapshot
         id: snapshot
         shell: bash
         env:
           SOURCE_REPOSITORY: rustdesk/rustdesk
           TARGET_REPOSITORY: ${{ github.repository }}
-          SOURCE_TAG: ${{ inputs.source-tag }}
-          SNAPSHOT_REF: ${{ inputs.snapshot-ref }}
+          SOURCE_TAG: ${{ steps.resolve.outputs.source_tag }}
+          SNAPSHOT_REF: ${{ inputs.snapshot-ref || format('syscc-build/{0}-{1}', steps.resolve.outputs.source_tag, github.run_id) }}
+          # Reusable workflows inherit the caller's event; check the entry workflow as well.
+          MANUAL_BUILD: ${{ github.event_name == 'workflow_dispatch' && startsWith(github.workflow_ref, format('{0}/.github/workflows/prepare-upstream-snapshot.yml@', github.repository)) }}
           APPLY_SYSCC_OVERRIDES: ${{ inputs.apply-syscc-overrides }}
           APPLY_HBB_OVERRIDES: ${{ inputs.apply-hbb-overrides }}
           PRE_ELEVATE_SERVICE: ${{ inputs.pre-elevate-service }}
           UPLOAD_ARTIFACT: ${{ inputs.upload-artifact }}
-          UPLOAD_TAG: ${{ inputs.upload-tag }}
+          UPLOAD_TAG: ${{ steps.resolve.outputs.upload_tag }}
           PUBLISH_RELEASE: ${{ inputs.publish-release }}
           DISPATCH_BUILD: ${{ inputs.dispatch-build }}
           PUSH_SNAPSHOT: ${{ inputs.push-snapshot }}
@@ -141,25 +148,25 @@ jobs:
             --work-directory "$RUNNER_TEMP/rustdesk-upstream-source"
             --upload-tag "$UPLOAD_TAG"
           )
-          if [[ "$APPLY_SYSCC_OVERRIDES" == "true" ]]; then
+          if [[ "$MANUAL_BUILD" == "true" || "$APPLY_SYSCC_OVERRIDES" == "true" ]]; then
             args+=(--apply-syscc-overrides)
           fi
-          if [[ "$APPLY_HBB_OVERRIDES" == "true" ]]; then
+          if [[ "$MANUAL_BUILD" == "true" || "$APPLY_HBB_OVERRIDES" == "true" ]]; then
             args+=(--apply-hbb-overrides)
           fi
-          if [[ "$PRE_ELEVATE_SERVICE" == "true" ]]; then
+          if [[ "$MANUAL_BUILD" == "true" || "$PRE_ELEVATE_SERVICE" == "true" ]]; then
             args+=(--pre-elevate-service)
           fi
-          if [[ "$UPLOAD_ARTIFACT" == "true" ]]; then
+          if [[ "$MANUAL_BUILD" == "true" || "$UPLOAD_ARTIFACT" == "true" ]]; then
             args+=(--upload-artifact)
           fi
-          if [[ "$PUBLISH_RELEASE" == "true" ]]; then
+          if [[ "$MANUAL_BUILD" == "true" || "$PUBLISH_RELEASE" == "true" ]]; then
             args+=(--publish-release)
           fi
-          if [[ "$PUSH_SNAPSHOT" == "true" ]]; then
+          if [[ "$MANUAL_BUILD" == "true" || "$PUSH_SNAPSHOT" == "true" ]]; then
             args+=(--push)
           fi
-          if [[ "$DISPATCH_BUILD" == "true" ]]; then
+          if [[ "$MANUAL_BUILD" == "true" || "$DISPATCH_BUILD" == "true" ]]; then
             args+=(--dispatch)
           fi
           python3 .github/scripts/prepare-upstream-snapshot.py "${args[@]}"

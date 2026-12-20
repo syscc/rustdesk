@@ -658,6 +658,35 @@ class WorkflowContractTest < Minitest::Test
     assert_equal true, forwarded['push-snapshot']
     assert_equal true, forwarded['dispatch-build']
   end
+
+  def test_snapshot_dispatch_defaults_to_latest_and_runs_full_publish_pipeline
+    dispatch = event_config(@prepare).fetch('workflow_dispatch')
+    inputs = dispatch.fetch('inputs')
+    assert_equal ['source-tag'], inputs.keys
+    assert_equal 'Latest', inputs.fetch('source-tag').fetch('default')
+    assert_match(/Latest resolves the newest non-draft, non-prerelease release/, inputs.fetch('source-tag').fetch('description'))
+
+    resolve = @prepare.fetch('jobs').fetch('prepare').fetch('steps').find do |step|
+      step['name'] == 'Resolve Latest upstream stable tag'
+    end
+    refute_nil resolve
+    assert_includes resolve.fetch('run'), 'https://api.github.com/repos/$SOURCE_REPOSITORY/releases/latest'
+    assert_includes resolve.fetch('run'), '.draft == false and .prerelease == false'
+    assert_includes resolve.fetch('run'), 'upload_tag="$source_tag"'
+
+    prepare = @prepare.fetch('jobs').fetch('prepare').fetch('steps').find do |step|
+      step['name'] == 'Prepare upstream snapshot'
+    end
+    env = prepare.fetch('env')
+    assert_equal '${{ steps.resolve.outputs.source_tag }}', env.fetch('SOURCE_TAG')
+    assert_equal '${{ steps.resolve.outputs.upload_tag }}', env.fetch('UPLOAD_TAG')
+    assert_equal "${{ inputs.snapshot-ref || format('syscc-build/{0}-{1}', steps.resolve.outputs.source_tag, github.run_id) }}", env.fetch('SNAPSHOT_REF')
+    assert_equal "${{ github.event_name == 'workflow_dispatch' && startsWith(github.workflow_ref, format('{0}/.github/workflows/prepare-upstream-snapshot.yml@', github.repository)) }}", env.fetch('MANUAL_BUILD')
+    %w[APPLY_SYSCC_OVERRIDES APPLY_HBB_OVERRIDES PRE_ELEVATE_SERVICE UPLOAD_ARTIFACT PUBLISH_RELEASE DISPATCH_BUILD PUSH_SNAPSHOT].each do |name|
+      assert_equal "${{ inputs.#{name.downcase.tr('_', '-')} }}", env.fetch(name)
+      assert_includes prepare.fetch('run'), "[[ \"$MANUAL_BUILD\" == \"true\" || \"$#{name}\" == \"true\" ]]"
+    end
+  end
   def test_snapshot_preparer_exposes_reusable_workflow_contract
     call = event_config(@prepare).fetch('workflow_call')
     inputs = call.fetch('inputs')
@@ -670,6 +699,23 @@ class WorkflowContractTest < Minitest::Test
       step['name'] == 'Checkout syscc build helpers'
     end
     assert_equal 'actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5', checkout.fetch('uses')
+  end
+
+  def test_snapshot_prepare_passes_publish_flags_only_when_enabled
+    prepare = @prepare.fetch('jobs').fetch('prepare').fetch('steps').find { |step| step['id'] == 'snapshot' }
+    script = %q{python3() { printf '%s\n' "$@"; }} + "\n" + prepare.fetch('run')
+    env = prepare.fetch('env').transform_values { '' }.merge(
+      'GITHUB_WORKSPACE' => ROOT, 'RUNNER_TEMP' => '/tmp',
+      'SOURCE_TAG' => '1.5.5', 'UPLOAD_TAG' => '1.5.5'
+    )
+    flags = %w[--apply-syscc-overrides --apply-hbb-overrides --pre-elevate-service --upload-artifact --publish-release --push --dispatch]
+    manual, error, status = Open3.capture3(env.merge('MANUAL_BUILD' => 'true'), 'bash', '-c', script)
+    assert status.success?, error
+    assert_equal flags, manual.lines.map(&:chomp).last(flags.length)
+
+    reusable, error, status = Open3.capture3(env.merge('MANUAL_BUILD' => 'false', 'PUBLISH_RELEASE' => 'false', 'UPLOAD_ARTIFACT' => 'true'), 'bash', '-c', script)
+    assert status.success?, error
+    assert_equal ['--upload-artifact'], reusable.lines.map(&:chomp) & flags
   end
 
   def test_windows_unzip_prerequisite_and_i686_usbmmidd_extraction_contract
