@@ -74,12 +74,15 @@ inspect-source 预检：读取 Cargo 版本、vcpkg baseline、源码 SHA 和构
 | `FIXED_PASSWORD` | Repository Variable（兼容同名 Secret） | 否 | 有值时写入最终客户端的启动硬设置并使用固定密码验证；两者均为空时不写入。值只在构建 runner 临时传入，不写入公开快照或 workflow 文件，但会包含在最终客户端二进制中。 |
 | `API_SERVER` | Secret | 否 | API 服务器：填写含 `https://` 或 `http://` 的完整地址，供账号登录等功能使用；留空沿用上游默认地址。 |
 | `PRE_ELEVATE_SERVICE` | Secret | 否 | Windows 便携服务：设为 `true` 时，便携版启动会请求管理员授权（UAC）；留空或设为 `false` 不启用此默认行为。 |
+| `SNAPSHOT_TOKEN` | Secret | 条件必填 | 仅用于上游快照流程推送包含 `.github/workflows` 的快照分支。填写具有 workflow 文件写权限的 PAT 或 GitHub App Token；普通 Flutter Tag Build 不需要，且不会写入客户端。
+
+`SNAPSHOT_TOKEN` 只服务于 `.github/workflows/prepare-upstream-snapshot.yml` 的快照推送：默认 `GITHUB_TOKEN` 可以执行普通内容写入，但不能推送包含 workflow 文件的快照。使用 Fine-grained PAT 时建议只授权 `syscc/rustdesk`，并授予 Contents 与 Workflows 的读写权限；不配置该 Secret 时，普通构建仍可运行，启用快照推送的流程会明确失败。
 
 当前快照的首次配置默认值：权限模式为「完全访问」，截图中的键盘鼠标、剪贴板、文件/音频传输、摄像头、终端、TCP 隧道、远程重启、会话录制、隐私模式和远程修改配置均启用；安全项「Direct IP Access」以及 TCP/UDP/IPv6/WebRTC P2P 也默认启用。这些是 DEFAULT 设置。`PRE_ELEVATE_SERVICE=true` 会覆盖本地已保存的关闭值，并让 Windows 便携版启动 portable service 时通过 `runas` 请求 UAC；已安装版不适用。
 
 `hbbr`（中继服务器）在两端无法直连时转发会话流量。这些构建变量都不单独指定 `hbbr` 地址；需要指定时，可由 `hbbs` 下发中继地址，或在客户端网络设置中填写「中继服务器」。
 
-除 `FIXED_PASSWORD` 外，其余配置通过 Repository Secrets 传入构建流程；`FIXED_PASSWORD` 优先读取 Repository Variable，并兼容同名 Secret。值有配置时会写入最终客户端二进制，配置值不写入公开快照、workflow 或日志。
+除 `FIXED_PASSWORD` 和 `SNAPSHOT_TOKEN` 外，客户端构建配置通过 Repository Secrets 传入构建流程；`FIXED_PASSWORD` 优先读取 Repository Variable，并兼容同名 Secret。客户端配置值有配置时会写入最终客户端二进制；`SNAPSHOT_TOKEN` 仅用于 GitHub 快照推送，不写入客户端、公开快照或日志。
 
 签名与公证相关的 secrets（`ANDROID_SIGNING_KEY`、`MACOS_P12_BASE64`、`SIGN_BASE_URL`、`SIGN_SECRET_KEY` 等）为可选：未配置时工作流会跳过对应签名步骤，仍可完成构建；Android 的签名 APK 制品仅在配置 `ANDROID_SIGNING_KEY` 时上传。
 
