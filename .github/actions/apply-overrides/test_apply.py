@@ -137,6 +137,18 @@ class ApplyOverridesTests(unittest.TestCase):
             else:
                 self.assertIn(f'defaults.insert("{key}".to_string(), "Y".to_string());', source)
 
+
+    def test_api_server_is_a_default_setting_before_rendezvous_fallback(self):
+        result = self.run_apply(overrides=True, API_SERVER="https://api.example.invalid")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        source = self.common.read_text(encoding="utf-8")
+        self.assertEqual(
+            source.count(
+                'defaults.insert("api-server".to_string(), "https://api.example.invalid".to_string());'
+            ),
+            2,
+        )
+
     def test_enabled_is_idempotent(self):
         first = self.run_apply(elevate=True)
         self.assertEqual(first.returncode, 0, first.stderr)
