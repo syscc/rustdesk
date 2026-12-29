@@ -26,7 +26,14 @@ COMMON_SOURCE = '''pub fn load_custom_client() {
     }
 }
 
-fn get_api_server_() -> String {
+fn get_api_server_(api: String, custom: String) -> String {
+    if !api.is_empty() {
+        return api;
+    }
+    let s0 = get_custom_rendezvous_server(custom);
+    if !s0.is_empty() {
+        return format!("http://{}", s0);
+    }
     "https://api.example.invalid".to_owned()
 }
 '''
@@ -138,16 +145,13 @@ class ApplyOverridesTests(unittest.TestCase):
                 self.assertIn(f'defaults.insert("{key}".to_string(), "Y".to_string());', source)
 
 
-    def test_api_server_is_a_default_setting_before_rendezvous_fallback(self):
+    def test_api_server_is_internal_fallback_not_a_visible_default_setting(self):
         result = self.run_apply(overrides=True, API_SERVER="https://api.example.invalid")
         self.assertEqual(result.returncode, 0, result.stderr)
         source = self.common.read_text(encoding="utf-8")
-        self.assertEqual(
-            source.count(
-                'defaults.insert("api-server".to_string(), "https://api.example.invalid".to_string());'
-            ),
-            2,
-        )
+        self.assertNotIn('defaults.insert("api-server"', source)
+        self.assertEqual(source.count('"https://api.example.invalid".to_owned()'), 1)
+        self.assertNotIn("let s0 = get_custom_rendezvous_server(custom);", source)
 
     def test_enabled_is_idempotent(self):
         first = self.run_apply(elevate=True)

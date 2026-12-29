@@ -70,26 +70,28 @@ def replace_api_server(source: str, api_server: str) -> str:
         raise RuntimeError("Could not find the end of the upstream API server function")
 
     function = source[function_start:function_end]
-    matches = list(
-        re.finditer(r'(?m)^(\s*)"https?://[^"\n]+"\.to_owned\(\)$', function)
-    )
-    if len(matches) != 1:
-        raise RuntimeError(
-            f"Expected exactly one API server fallback in upstream function, found {len(matches)}"
+    rendezvous_fallback = "    let s0 = get_custom_rendezvous_server(custom);"
+    if function.count(rendezvous_fallback) == 1:
+        function = function[: function.index(rendezvous_fallback)] + (
+            f'    {rust_string(api_server, "API_SERVER")}.to_owned()'
         )
-    match = matches[0]
-    replacement = f'{match.group(1)}{rust_string(api_server, "API_SERVER")}.to_owned()'
-    function = function[: match.start()] + replacement + function[match.end() :]
+    else:
+        matches = list(
+            re.finditer(r'(?m)^(\s*)"https?://[^"\n]+"\.to_owned\(\)$', function)
+        )
+        if len(matches) != 1:
+            raise RuntimeError(
+                f"Expected exactly one API server fallback in upstream function, found {len(matches)}"
+            )
+        match = matches[0]
+        replacement = f'{match.group(1)}{rust_string(api_server, "API_SERVER")}.to_owned()'
+        function = function[: match.start()] + replacement + function[match.end() :]
     return source[:function_start] + function + source[function_end:]
 
 
-def custom_settings_block(indent: str, fixed_password: str, api_server: str) -> str:
+def custom_settings_block(indent: str, fixed_password: str) -> str:
     lines = [f"{indent}{CUSTOM_SETTINGS_MARKER}", f"{indent}{{"]
     lines.append(f"{indent}    let mut defaults = config::DEFAULT_SETTINGS.write().unwrap();")
-    if api_server:
-        lines.append(
-            f'{indent}    defaults.insert("api-server".to_string(), {rust_string(api_server, "API_SERVER")}.to_string());'
-        )
     for key, value in (
         ("access-mode", "full"),
         ("enable-keyboard", "Y"),
@@ -153,9 +155,7 @@ def custom_settings_block(indent: str, fixed_password: str, api_server: str) -> 
         )
     lines.append(f"{indent}// syscc settings end")
     return "\n".join(lines) + "\n"
-def replace_custom_settings(
-    source: str, fixed_password: str, api_server: str
-) -> str:
+def replace_custom_settings(source: str, fixed_password: str) -> str:
     marker_positions = [match.start() for match in re.finditer(re.escape(CUSTOM_SETTINGS_MARKER), source)]
     if len(marker_positions) != 2:
         raise RuntimeError("Expected exactly two syscc custom settings blocks")
@@ -169,7 +169,7 @@ def replace_custom_settings(
             raise RuntimeError("Incomplete syscc custom settings block")
         end = source.find("\n", end_position)
         end = len(source) if end < 0 else end + 1
-        source = source[:start] + custom_settings_block(indent, fixed_password, api_server) + source[end:]
+        source = source[:start] + custom_settings_block(indent, fixed_password) + source[end:]
     return source
 
 
@@ -183,8 +183,8 @@ def apply_source_overrides() -> None:
     source = replace_api_server(SRC_PATH.read_text(encoding="utf-8"), api_server)
     marker_count = source.count(CUSTOM_SETTINGS_MARKER)
     if marker_count == 0:
-        debug_block = custom_settings_block("        ", fixed_password, api_server)
-        runtime_block = custom_settings_block("    ", fixed_password, api_server)
+        debug_block = custom_settings_block("        ", fixed_password)
+        runtime_block = custom_settings_block("    ", fixed_password)
         debug_anchor = "        read_custom_client(data.trim());\n"
         runtime_anchor = "        read_custom_client(&data.trim());\n    }\n}"
         if source.count(debug_anchor) != 1 or source.count(runtime_anchor) != 1:
@@ -196,7 +196,7 @@ def apply_source_overrides() -> None:
             1,
         )
     elif marker_count == 2:
-        source = replace_custom_settings(source, fixed_password, api_server)
+        source = replace_custom_settings(source, fixed_password)
     else:
         raise RuntimeError("Expected both syscc custom settings blocks or none")
     SRC_PATH.write_text(source, encoding="utf-8")
